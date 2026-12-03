@@ -1,0 +1,356 @@
+"""File de tâches GPU (une seule à la fois : 20 Go de VRAM partagés entre ComfyUI, Qwen3-TTS et Ollama)."""
+import json
+import os
+import random
+import shutil
+import threading
+import time
+import traceback
+
+from . import comfy, config, db, labial, llm, seed, tts, video
+
+_wake = threading.Event()
+_comfy_wait_until = 0.0
+_job_wait = {}          # id de tâche -> heure avant laquelle on ne la reprend pas
+
+
+class Wait(Exception):
+    """La tâche attend une ressource (ex. modèles en téléchargement) : elle reste en file."""
+_cancel = set()
+LOG = []
+
+
+def log(msg):
+    line = time.strftime("%H:%M:%S ") + str(msg)
+    LOG.append(line)
+    del LOG[:-300]
+    print(line, flush=True)
+
+
+def rel(path):
+    return os.path.relpath(path, config.MEDIA).replace("\\", "/")
+
+
+def absmedia(relpath):
+    return os.path.join(config.MEDIA, relpath) if relpath else None
+
+
+# ---------------------------------------------------------------- file
+def add(kind, influencer_id=None, post_id=None, params=None, priority=0):
+    jid = db.x("INSERT INTO jobs (kind,influencer_id,post_id,params,priority,status,progress,created,updated) "
+               "VALUES (?,?,?,?,?,'queued','En attente',?,?)",
+               (kind, influencer_id, post_id, json.dumps(params or {}, ensure_ascii=False), priority,
+                time.time(), time.time()))
+    _wake.set()
+    return jid
+
+
+def set_progress(jid, text, status=None):
+    if status:
+        db.x("UPDATE jobs SET progress=?, status=?, updated=? WHERE id=?", (text, status, time.time(), jid))
+    else:
+        db.x("UPDATE jobs SET progress=?, updated=? WHERE id=?", (text, time.time(), jid))
+
+
+def cancel(jid):
+    _cancel.add(jid)
+    db.x("UPDATE jobs SET status='cancelled', progress='Annulée' WHERE id=? AND status='queued'", (jid,))
+
+
+def retry_failed():
+    db.x("UPDATE jobs SET status='queued', progress='Relancée', error=NULL WHERE status='error'")
+    _wake.set()
+
+
+def clear_finished():
+    db.x("DELETE FROM jobs WHERE status IN ('done','cancelled')")
+
+
+# ---------------------------------------------------------------- premier démarrage
+def first_run():
+    if db.count_influencers() > 0:
+        return False
+    people = seed.build_seed()
+    ids = [db.insert_influencer(p) for p in people]
+    log(f"Premier démarrage : {len(ids)} influenceurs créés (30 femmes, 30 hommes).")
+    # 1) les portraits d'abord (rapides, visibles tout de suite)
+    if config.get("auto_portraits_on_first_run"):
+        for i in ids:
+            add("portrait", influencer_id=i, priority=PRIO_PORTRAIT)
+    # 2) puis les voix, par lots de 10 (le modèle n'est chargé qu'une fois par lot,
+    #    et une vidéo demandée entre-temps peut passer entre deux lots)
+    add_voice_batches(ids)
+    return True
+
+
+PRIO_VIDEO, PRIO_PORTRAIT, PRIO_VOICES = 10, 2, 0
+VOICE_BATCH = 10
+
+
+def add_voice_batches(ids, force=False, priority=PRIO_VOICES):
+    for k in range(0, len(ids), VOICE_BATCH):
+        add("voices", params={"ids": ids[k:k + VOICE_BATCH], "force": force}, priority=priority)
+
+
+def migrate_queue():
+    """Corrige une file créée par la version 1.0 : énorme lot de voix passé devant les portraits."""
+    db.x("UPDATE jobs SET priority=? WHERE kind='portrait' AND status='queued' AND priority<?",
+         (PRIO_PORTRAIT, PRIO_PORTRAIT))
+    for j in db.q("SELECT * FROM jobs WHERE kind='voices' AND status='queued'"):
+        ids = (j["params"] or {}).get("ids") or []
+        if len(ids) > VOICE_BATCH or j["priority"] > PRIO_VOICES:
+            db.x("DELETE FROM jobs WHERE id=?", (j["id"],))
+            add_voice_batches(ids, bool((j["params"] or {}).get("force")))
+
+
+# ---------------------------------------------------------------- exécutants
+def before_comfy():
+    """Qwen3-TTS ne doit plus occuper la carte graphique quand ComfyUI travaille."""
+    tts.kill_leftover(log)
+    comfy.ensure_started(log)
+
+
+def do_portrait(job):
+    inf = db.q1("SELECT * FROM influencers WHERE id=?", (job["influencer_id"],))
+    params = job["params"] or {}
+    before_comfy()
+    wf = comfy.load_workflow(config.get("workflow_portrait"))
+    s = params.get("seed") or (inf["seed"] if not params.get("new_seed") else random.randint(1, 2**31 - 1))
+    prompt = inf["portrait_prompt"] + (", " + params["extra"] if params.get("extra") else "")
+    wf = comfy.patch(wf, {"prompt": prompt, "seed": s,
+                          "negative": "cartoon, illustration, 3d render, plastic skin, deformed, extra fingers, text, watermark, blurry",
+                          "width": config.get("portrait_width"), "height": config.get("portrait_height"),
+                          "prefix": f"influencer_studio/inf_{inf['id']:03d}"})
+    set_progress(job["id"], "Génération du portrait…")
+    files = comfy.run(wf, lambda m: set_progress(job["id"], m))
+    item = comfy.pick(files, comfy.IMAGE_EXT)
+    if not item:
+        raise RuntimeError("Le workflow portrait n'a produit aucune image.")
+    d = config.influencer_dir(inf["id"])
+    dest = os.path.join(d, f"portrait_{int(time.time())}.png")
+    comfy.download(item, dest)
+    db.update_influencer(inf["id"], portrait=rel(dest), seed=s)
+
+
+def do_voices(job):
+    ids = (job["params"] or {}).get("ids") or [job["influencer_id"]]
+    marks = ",".join("?" * len(ids))
+    infs = db.q(f"SELECT * FROM influencers WHERE id IN ({marks})", ids)
+    if not (job["params"] or {}).get("force"):
+        infs = [i for i in infs if not (i["voice_ref"] and os.path.exists(absmedia(i["voice_ref"])))]
+    if not infs:
+        return
+    items = []
+    for inf in infs:
+        out = os.path.join(config.influencer_dir(inf["id"]), f"voix_{int(time.time())}.wav")
+        items.append({"id": inf["id"], "instruct": inf["voice_instruct"], "text": inf["voice_ref_text"], "out": out})
+    errors = []
+
+    durations = []
+
+    def on_prog(ev):
+        st = ev.get("step")
+        if st == "design":
+            txt = f"Création des voix : {ev['index']}/{ev['total']} (paquet de {ev.get('batch', 1)})"
+            if durations:
+                avg = sum(durations) / len(durations)
+                left = (ev["total"] - ev["index"] + 1) * avg
+                txt += f" — {avg:.0f} s par voix, fin du lot dans ~{max(1, round(left / 60))} min"
+            set_progress(job["id"], txt)
+        elif st == "design_done":
+            if ev.get("seconds"):
+                durations.append(ev["seconds"])
+            db.update_influencer(ev["id"], voice_ref=rel(ev["out"]))
+        elif st == "design_error":
+            errors.append(f"#{ev['id']} : {ev.get('error')}")
+            log(f"Voix #{ev['id']} : {ev.get('error')}")
+
+    set_progress(job["id"], f"Qwen3-TTS VoiceDesign : {len(items)} voix…" +
+                 ("" if tts.is_loaded() else " (chargement du modèle)"))
+    tts.design_voices(items, on_prog, log)
+    if errors:
+        raise RuntimeError(f"{len(errors)} voix en échec : " + " | ".join(errors[:3]))
+
+
+def _talk_mode(params):
+    talk_wf = config.workflow_path(config.get("workflow_talk"))
+    return "talk" if os.path.exists(talk_wf) and not params.get("preview") else "preview"
+
+
+def _check_talk_models():
+    missing = labial.missing_models()
+    if missing:
+        if labial.STATE["running"]:
+            raise Wait(f"Modèles LTX-2.3 en cours de téléchargement ({len(missing)} restants)…")
+        raise RuntimeError("Modèles du workflow de parole manquants : " + ", ".join(m["name"] for m in missing) +
+                           ". Relance « Installer l'animation labiale » dans Réglages.")
+
+
+def do_video_voice(job):
+    """Étape 1 de la vidéo : script (Claude/Ollama) + voix (Qwen3-TTS). Puis l'animation est mise en file :
+    quand plusieurs vidéos sont demandées, toutes les voix passent d'abord, puis toutes les animations
+    (Qwen3-TTS et ComfyUI ne s'échangent plus la carte graphique à chaque vidéo)."""
+    post = db.q1("SELECT * FROM posts WHERE id=?", (job["post_id"],))
+    inf = db.q1("SELECT * FROM influencers WHERE id=?", (post["influencer_id"],))
+    params = job["params"] or {}
+    jid = job["id"]
+    work = os.path.join(config.influencer_dir(inf["id"]), f"post_{post['id']:04d}")
+    os.makedirs(work, exist_ok=True)
+    if _talk_mode(params) == "talk":
+        _check_talk_models()      # avant tout travail, pour ne pas refaire la voix à chaque tentative
+
+    script, scene = post["script"], params.get("scene", "")
+    if not script:
+        set_progress(jid, f"Écriture du script ({'Claude' if llm.engine() == 'claude' else 'Ollama'})…")
+        t0 = time.time()
+        data = llm.write_script(inf, post["topic"], params.get("seconds"), params.get("extra", ""))
+        log(f"Script écrit par {llm.LAST_ENGINE['name']} en {time.time() - t0:.0f} s")
+        script, scene = data["script"], data.get("scene", "")
+        db.update_post(post["id"], script=script, caption=data.get("caption", ""), hashtags=data.get("hashtags", ""),
+                       topic=post["topic"] or data.get("title", ""))
+    db.update_post(post["id"], status="voix")
+    _check_cancel(jid)
+
+    if not (inf["voice_ref"] and os.path.exists(absmedia(inf["voice_ref"]))):
+        set_progress(jid, "Création de la voix de l'influenceur…")
+        do_voices({"id": jid, "influencer_id": inf["id"], "params": {"ids": [inf["id"]]}})
+        inf = db.q1("SELECT * FROM influencers WHERE id=?", (inf["id"],))
+    audio = os.path.join(work, "voix.wav")
+    set_progress(jid, "Synthèse vocale (Qwen3-TTS)…")
+    t0 = time.time()
+    tts.speak(absmedia(inf["voice_ref"]), inf["voice_ref_text"], script, audio,
+              lambda ev: ev.get("step") == "speak" and set_progress(jid, f"Voix : {ev['total']} phrases…"), log)
+    log(f"Voix de la vidéo #{post['id']} : {video.duration(audio):.0f} s d'audio en {time.time() - t0:.0f} s")
+    db.update_post(post["id"], audio=rel(audio), status="animation en file")
+    add("video_anim", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 1,
+        params={**params, "scene": scene})
+
+
+def do_video_anim(job):
+    """Étape 2 de la vidéo : animation labiale (ComfyUI) + montage."""
+    post = db.q1("SELECT * FROM posts WHERE id=?", (job["post_id"],))
+    inf = db.q1("SELECT * FROM influencers WHERE id=?", (post["influencer_id"],))
+    params = job["params"] or {}
+    jid = job["id"]
+    work = os.path.join(config.influencer_dir(inf["id"]), f"post_{post['id']:04d}")
+    audio = absmedia(post["audio"])
+    mode = _talk_mode(params)
+    if mode == "talk":
+        _check_talk_models()
+    db.update_post(post["id"], status="animation")
+
+    if not (inf["portrait"] and os.path.exists(absmedia(inf["portrait"]))):
+        set_progress(jid, "Portrait manquant : génération…")
+        do_portrait({"id": jid, "influencer_id": inf["id"], "params": {}})
+        inf = db.q1("SELECT * FROM influencers WHERE id=?", (inf["id"],))
+    portrait = absmedia(inf["portrait"])
+
+    clips = []
+    if mode == "talk":
+        segs = video.split_audio(audio, config.get("talk_max_seconds"), work)
+        before_comfy()
+        wf0 = comfy.load_workflow(config.get("workflow_talk"))
+        img_name = comfy.upload(portrait)
+        scene = params.get("scene", "")
+        prompt = config.get("talk_prompt") + (". " + scene if scene else "")
+        fps = config.get("talk_fps")
+        t0 = time.time()
+        for i, (seg, secs) in enumerate(segs, 1):
+            _check_cancel(jid)
+            set_progress(jid, f"Animation labiale {i}/{len(segs)} (ComfyUI)…")
+            wf = comfy.patch(wf0, {"image": img_name, "audio": comfy.upload(seg), "prompt": prompt,
+                                   "seed": random.randint(1, 2**31 - 1), "fps": fps,
+                                   "frames": comfy.frames_for(secs, fps, config.get("talk_frame_rule")),
+                                   "seconds": comfy.seconds_for(secs),
+                                   "prefix": f"influencer_studio/post_{post['id']:04d}_{i:02d}"})
+            files = comfy.run(wf, lambda m, i=i: set_progress(jid, f"Animation {i}/{len(segs)} : {m}"))
+            item = comfy.pick(files, comfy.VIDEO_EXT)
+            if not item:
+                raise RuntimeError("Le workflow de parole n'a produit aucune vidéo.")
+            dest = os.path.join(work, f"clip_{i:02d}" + os.path.splitext(item["filename"])[1])
+            clips.append(comfy.download(item, dest))
+        log(f"Animation de la vidéo #{post['id']} : {len(segs)} segment(s) en {time.time() - t0:.0f} s")
+    else:
+        set_progress(jid, "Aperçu sans animation labiale…")
+        clips.append(video.preview_clip(portrait, video.duration(audio) + 0.2, os.path.join(work, "apercu.mp4")))
+
+    set_progress(jid, "Montage final (sous-titres, mention IA)…")
+    out = os.path.join(work, f"{inf['handle']}_{post['id']:04d}.mp4")
+    video.assemble(clips, audio, post["script"], out)
+    db.update_post(post["id"], video=rel(out), status="prête" if mode == "talk" else "aperçu")
+
+
+def _check_cancel(jid):
+    if jid in _cancel:
+        raise InterruptedError("Annulée")
+
+
+HANDLERS = {"portrait": do_portrait, "voices": do_voices,
+            "video": do_video_voice,          # ancien nom (file créée par une version précédente)
+            "video_voice": do_video_voice, "video_anim": do_video_anim}
+
+# Moteur occupé par chaque type de tâche : la file enchaîne de préférence les tâches du moteur déjà chargé.
+RESOURCE = {"portrait": "comfy", "video_anim": "comfy", "voices": "tts", "video_voice": "tts", "video": "tts"}
+_last_resource = [None]
+
+
+# ---------------------------------------------------------------- boucle
+def worker():
+    global _comfy_wait_until
+    while True:
+        now = time.time()
+        skip = [j for j, t in _job_wait.items() if t > now]
+        cond = "status='queued'"
+        if skip:
+            cond += " AND id NOT IN (" + ",".join(str(int(j)) for j in skip) + ")"
+        if now < _comfy_wait_until:
+            # ComfyUI absent : on avance les tâches qui n'en ont pas besoin (voix…)
+            cond += " AND kind IN ('voices','video_voice','video')"
+        same = [k for k, r in RESOURCE.items() if r == _last_resource[0]]
+        affinity = ("CASE WHEN kind IN (" + ",".join(f"'{k}'" for k in same) + ") THEN 0 ELSE 1 END, ") if same else ""
+        job = db.q1(f"SELECT * FROM jobs WHERE {cond} ORDER BY priority DESC, {affinity}id LIMIT 1")
+        if not job:
+            _wake.wait(5)
+            _wake.clear()
+            continue
+        if job["id"] in _cancel:
+            set_progress(job["id"], "Annulée", "cancelled")
+            continue
+        set_progress(job["id"], "Démarrage…", "running")
+        log(f"Tâche #{job['id']} ({job['kind']}) démarrée")
+        try:
+            _last_resource[0] = RESOURCE.get(job["kind"])
+            HANDLERS[job["kind"]](job)
+            set_progress(job["id"], "Terminé", "done")
+            log(f"Tâche #{job['id']} terminée")
+        except InterruptedError:
+            set_progress(job["id"], "Annulée", "cancelled")
+        except Wait as e:
+            set_progress(job["id"], str(e), "queued")
+            _job_wait[job["id"]] = time.time() + 60
+        except comfy.Unavailable as e:
+            set_progress(job["id"], "En attente de ComfyUI…", "queued")
+            if job.get("post_id"):
+                db.update_post(job["post_id"], status="en attente de ComfyUI")
+            log(f"{e} — nouvelle tentative dans 30 s")
+            _comfy_wait_until = time.time() + 30
+        except Exception as e:
+            db.x("UPDATE jobs SET status='error', error=?, progress='Erreur', updated=? WHERE id=?",
+                 (str(e)[:2000], time.time(), job["id"]))
+            if job.get("post_id"):
+                db.update_post(job["post_id"], status="erreur")
+            log(f"Tâche #{job['id']} en erreur : {e}")
+            log(traceback.format_exc()[-1500:])
+
+
+def start():
+    tts.kill_leftover(log)
+    migrate_queue()
+    t = threading.Thread(target=worker, daemon=True, name="gpu-worker")
+    t.start()
+    return t
+
+
+def delete_influencer_media(inf_id):
+    d = os.path.join(config.MEDIA, f"inf_{inf_id:03d}")
+    shutil.rmtree(d, ignore_errors=True)

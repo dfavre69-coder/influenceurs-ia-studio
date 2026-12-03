@@ -1,0 +1,136 @@
+"""Client du service Qwen3-TTS (processus persistant dans l'environnement qwen_env).
+
+Le service reste chargé tant que les tâches de voix s'enchaînent ; il est arrêté (VRAM libérée)
+juste avant qu'une tâche ComfyUI ait besoin de la carte graphique.
+"""
+import json
+import os
+import subprocess
+import threading
+import time
+
+from . import comfy, config
+
+WORKER = os.path.join(config.ROOT, "engines", "tts_worker.py")
+PID_FILE = os.path.join(config.DATA, "tts_worker.pid")
+
+_proc = None
+_lock = threading.RLock()   # réentrant : _ensure appelle kill_leftover
+_tail = []
+
+
+def _python():
+    p = config.get("tts_python")
+    if not p or not os.path.exists(p):
+        raise RuntimeError("Python de Qwen3-TTS introuvable (" + str(p) + "). Indique le python.exe de "
+                           "ton environnement qwen_env dans Réglages.")
+    return p
+
+
+def _kill_pid(pid):
+    if os.name == "nt":
+        r = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        return r.returncode == 0
+    try:
+        os.kill(pid, 9)
+        return True
+    except OSError:
+        return False
+
+
+def kill_leftover(log=lambda m: None):
+    """Arrête le service Qwen3-TTS (le nôtre, ou un fantôme laissé par une session précédente)."""
+    global _proc
+    killed = False
+    with _lock:
+        if _proc is not None and _proc.poll() is None:
+            try:
+                _proc.stdin.close()          # arrêt propre : le service quitte sa boucle
+                _proc.wait(timeout=10)
+            except Exception:
+                _kill_pid(_proc.pid)
+            killed = True
+        _proc = None
+        if os.path.exists(PID_FILE):
+            try:
+                pid = int(open(PID_FILE).read().strip() or 0)
+            except Exception:
+                pid = 0
+            if pid and not killed:
+                killed = _kill_pid(pid)
+            try:
+                os.remove(PID_FILE)
+            except OSError:
+                pass
+    if killed:
+        log("Qwen3-TTS arrêté : VRAM libérée pour ComfyUI.")
+    return killed
+
+
+def is_loaded():
+    return _proc is not None and _proc.poll() is None
+
+
+def _ensure(log):
+    global _proc
+    if is_loaded():
+        return _proc
+    kill_leftover(log)
+    comfy.free_memory()     # 20 Go de VRAM : ComfyUI décharge ses modèles avant Qwen3-TTS
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    _proc = subprocess.Popen([_python(), "-u", WORKER, "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env,
+                             creationflags=flags, bufsize=1)
+    with open(PID_FILE, "w") as f:
+        f.write(str(_proc.pid))
+    log("Service Qwen3-TTS démarré.")
+    return _proc
+
+
+def _run(job, on_progress, log):
+    with _lock:
+        proc = _ensure(log)
+        try:
+            proc.stdin.write(json.dumps(job, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+        except OSError:
+            raise RuntimeError("Le service Qwen3-TTS s'est arrêté. Fin du journal :\n" + "\n".join(_tail[-8:]))
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                raise RuntimeError("Le service Qwen3-TTS s'est arrêté. Fin du journal :\n" + "\n".join(_tail[-8:]))
+            line = line.rstrip()
+            if line.startswith("@@PROGRESS "):
+                ev = json.loads(line[11:])
+                if ev.get("step") == "loaded":
+                    log(f"Qwen3-TTS : {ev['model']} chargé en {ev['seconds']} s ({ev['device']}, attention {ev['attn']})")
+                elif ev.get("step") == "warning":
+                    log("Qwen3-TTS : " + ev.get("message", ""))
+                on_progress(ev)
+            elif line.startswith("@@DONE"):
+                return
+            elif line.startswith("@@FAILED "):
+                ev = json.loads(line[9:])
+                log(ev.get("trace", ""))
+                raise RuntimeError("Qwen3-TTS : " + ev.get("error", "erreur"))
+            elif line.startswith("@@READY"):
+                continue
+            elif line:
+                _tail.append(line)
+                del _tail[:-30]
+
+
+def design_voices(items, on_progress, log=lambda m: None):
+    """items : [{id, instruct, text, out}] — générées par paquets sur le GPU."""
+    _run({"mode": "design", "model_design": config.get("tts_model_design"), "language": config.get("tts_language"),
+          "batch": config.get("tts_batch"), "items": items}, on_progress, log)
+
+
+def speak(ref_audio, ref_text, text, out, on_progress=lambda e: None, log=lambda m: None):
+    _run({"mode": "speak", "model_base": config.get("tts_model_base"), "language": config.get("tts_language"),
+          "ref_audio": ref_audio, "ref_text": ref_text, "text": text, "out": out}, on_progress, log)
+    if not os.path.exists(out):
+        raise RuntimeError("Qwen3-TTS n'a pas produit de fichier audio.")
+    return out

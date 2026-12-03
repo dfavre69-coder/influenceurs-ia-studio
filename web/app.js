@@ -1,0 +1,301 @@
+// Influenceurs IA Studio — interface
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api = async (url, opt = {}) => {
+  const o = {...opt};
+  if (o.body && !(o.body instanceof FormData)) { o.headers = {"Content-Type": "application/json"}; o.body = JSON.stringify(o.body); }
+  const r = await fetch(url, o);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok && j.error) throw new Error(j.error);
+  return j;
+};
+const toast = (m, ms = 2600) => { const t = $("#toast"); t.textContent = m; t.classList.remove("hidden"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), ms); };
+const KIND = {portrait: "Portrait", voices: "Voix", video: "Vidéo", video_voice: "Vidéo · voix", video_anim: "Vidéo · animation"};
+const STATUS = {queued: "en file", running: "en cours", done: "terminé", error: "erreur", cancelled: "annulé"};
+
+let state = {view: "grid", gender: "", q: "", openId: null, status: {}};
+
+// ------------------------------------------------------------ navigation
+$$("nav button").forEach(b => b.onclick = () => show(b.dataset.view));
+function show(v) {
+  state.view = v;
+  $$("nav button").forEach(b => b.classList.toggle("active", b.dataset.view === v));
+  $$(".view").forEach(s => s.classList.add("hidden"));
+  $("#view-" + v).classList.remove("hidden");
+  ({grid: loadGrid, feed: loadFeed, jobs: loadJobs, settings: loadSettings})[v]();
+}
+
+// ------------------------------------------------------------ statut
+async function refreshStatus() {
+  try {
+    const s = await api("/api/status"); state.status = s;
+    const d = (on, label) => `<span><i class="dot ${on ? "on" : ""}"></i>${label}</span>`;
+    $("#status").innerHTML = d(s.comfy, "ComfyUI") + (s.llm === "claude" ? d(s.claude, "Claude") : d(s.ollama, "Ollama")) +
+      d(s.tts, "Qwen3-TTS" + (s.tts_loaded ? " (chargé)" : "")) +
+      d(s.workflow_talk.ok, "Labial");
+    const pending = (s.jobs.queued || 0) + (s.jobs.running || 0);
+    const b = $("#jobBadge"); b.textContent = pending; b.classList.toggle("hidden", !pending);
+    const ban = $("#progressBanner");
+    if (s.with_portrait < s.influencers || s.with_voice < s.influencers) {
+      const tot = s.influencers * 2, done = s.with_portrait + s.with_voice;
+      ban.innerHTML = `<b>Préparation des influenceurs</b> — portraits ${s.with_portrait}/${s.influencers} · voix ${s.with_voice}/${s.influencers}
+        ${!s.comfy ? " · <span class='ko'>ComfyUI hors ligne</span>" : ""}${!s.tts ? " · <span class='ko'>Qwen3-TTS non configuré</span>" : ""}
+        <div class="bar"><i style="width:${Math.round(done * 100 / tot)}%"></i></div>`;
+      ban.classList.remove("hidden");
+    } else ban.classList.add("hidden");
+  } catch (e) {}
+}
+
+async function refreshLabial() {
+  try {
+    const l = await api("/api/labial/status"); state.labial = l;
+    const b = $("#labialBanner");
+    if (l.running || l.error || (l.installed && l.missing.length)) {
+      b.innerHTML = `<b>Animation labiale (LTX-2.3)</b> — ${esc(l.error ? "Erreur : " + l.error : l.step)}
+        ${l.files && l.files.length ? `<div style="font-size:13px;margin-top:6px">${l.files.map(f => `${esc(f.name)} : ${esc(f.status)}`).join("<br>")}</div>` : ""}
+        ${!l.running ? `<div class="row"><button class="ghost" onclick="installLabial()">${l.error ? "Réessayer" : "Reprendre"}</button></div>` : ""}`;
+      b.classList.remove("hidden");
+    } else b.classList.add("hidden");
+  } catch (e) {}
+}
+async function installLabial() { await api("/api/labial/install", {method: "POST", body: {}}); toast("Installation de l'animation labiale lancée"); refreshLabial(); }
+
+// ------------------------------------------------------------ grille
+$("#search").oninput = e => { state.q = e.target.value; clearTimeout(state._t); state._t = setTimeout(loadGrid, 200); };
+$$("#genderSeg button").forEach(b => b.onclick = () => {
+  $$("#genderSeg button").forEach(x => x.classList.remove("on")); b.classList.add("on"); state.gender = b.dataset.g; loadGrid();
+});
+$("#btnNew").onclick = async () => {
+  const g = prompt("Nouvel influenceur : F (femme) ou M (homme) ?", "F");
+  if (g === null) return;
+  const r = await api("/api/influencers/new", {method: "POST", body: {gender: g.trim().toUpperCase()}});
+  toast("Influenceur créé — voix et portrait en cours"); loadGrid(); openProfile(r.id);
+};
+
+async function loadGrid() {
+  const p = new URLSearchParams();
+  if (state.gender === "fav") p.set("fav", "1"); else if (state.gender) p.set("gender", state.gender);
+  if (state.q) p.set("q", state.q);
+  const list = await api("/api/influencers?" + p);
+  $("#grid").innerHTML = list.map(i => `
+    <div class="card" data-id="${i.id}">
+      <div class="ring"></div>
+      <div class="ph ${i.portrait_url ? "" : "empty"}" style="${i.portrait_url ? `background-image:url('${i.portrait_url}')` : ""}">
+        ${i.portrait_url ? "" : esc(i.name.split(" ").map(w => w[0]).join(""))}</div>
+      <div class="flags">${i.favorite ? '<span class="flag fav">★</span>' : ""}${i.voice_url ? '<span class="flag" title="Voix prête">🎙</span>' : ""}${i.posts ? `<span class="flag">▶ ${i.posts}</span>` : ""}</div>
+      <div class="info"><div class="name">${esc(i.name)}, ${i.age}</div>
+        <div class="handle">@${esc(i.handle)} · ${esc(i.city)}</div>
+        <span class="niche">${esc(i.niche)}</span></div>
+    </div>`).join("") || `<div class="empty-state">Aucun influenceur.</div>`;
+  $$(".card").forEach(c => c.onclick = () => openProfile(+c.dataset.id));
+}
+
+// ------------------------------------------------------------ fiche
+$("#drawer").addEventListener("click", e => { if (e.target.dataset.close !== undefined) closeProfile(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeProfile(); });
+function closeProfile() { $("#drawer").classList.add("hidden"); state.openId = null; if (state.view === "grid") loadGrid(); }
+
+async function openProfile(id) {
+  state.openId = id;
+  const i = await api("/api/influencers/" + id);
+  const p = i.persona || {};
+  const t = Date.now();
+  $("#drawerPanel").innerHTML = `
+    <button class="close" data-close>×</button>
+    <div class="prof">
+      <div>
+        <div class="pic" style="${i.portrait_url ? `background-image:url('${i.portrait_url}?${t}')` : ""}"></div>
+        <div class="row">
+          <button class="ghost" id="pNew">↻ Nouveau portrait</button>
+          <button class="ghost" id="pFav">${i.favorite ? "★ Favori" : "☆ Favori"}</button>
+        </div>
+        <div class="box"><h3>🎙 Voix</h3>
+          ${i.voice_url ? `<audio controls src="${i.voice_url}?${t}"></audio>` : `<div class="muted">Voix en cours de création…</div>`}
+          <label>Description de la voix (Qwen3-TTS VoiceDesign)</label>
+          <textarea id="fVoice">${esc(i.voice_instruct)}</textarea>
+          <label>Phrase de référence</label>
+          <textarea id="fRef">${esc(i.voice_ref_text)}</textarea>
+          <div class="row"><button class="ghost" id="vNew">↻ Recréer la voix</button></div>
+        </div>
+      </div>
+      <div>
+        <h2>${esc(i.name)} <span class="muted" style="font-weight:400">· ${i.age} ans · ${esc(i.city)}</span></h2>
+        <div class="muted">@${esc(i.handle)} — ${esc(i.niche)}</div>
+
+        <div class="box" style="margin-top:14px"><h3>🎬 Nouvelle vidéo</h3>
+          <label>Sujet</label>
+          <input id="vTopic" placeholder="Laisse vide pour un sujet choisi par l'IA">
+          <div class="chips" id="topicChips" style="margin-top:8px">${(p.topics || []).map(x => `<span class="chip">${esc(x)}</span>`).join("")}
+            <span class="chip" id="moreTopics">✨ Autres idées</span></div>
+          <label>Texte parlé (optionnel — sinon écrit par l'IA)</label>
+          <textarea id="vScript" placeholder="Colle ici ton propre texte si tu veux…"></textarea>
+          <div class="row">
+            <div style="flex:1"><label>Durée visée</label>
+              <select id="vSec"><option>15</option><option>20</option><option selected>30</option><option>45</option><option>60</option></select></div>
+            <div style="flex:3"><label>Consignes (ton, appel à l'action…)</label><input id="vExtra"></div>
+          </div>
+          <label class="check" style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" id="vPrev" style="width:auto"> Aperçu rapide sans animation labiale</label>
+          <div class="row"><button class="btn" id="vGo">Générer la vidéo</button></div>
+        </div>
+
+        <div class="box"><h3>Vidéos</h3>
+          <div class="posts">${i.posts_list.map(po => `
+            <div class="post">${po.video_url ? `<video src="${po.video_url}" controls preload="metadata"></video>` : `<div class="muted">${esc(po.topic || "Sans titre")}</div>`}
+              <div class="meta"><span class="pill ${esc(po.status)}">${esc(po.status)}</span> ${esc(po.topic || "")}</div>
+              ${po.caption ? `<div class="muted" style="font-size:12px">${esc(po.caption)} <span style="color:#8fb4ff">${esc(po.hashtags || "")}</span></div>` : ""}
+              <div class="row"><button class="ghost" data-del="${po.id}">Supprimer</button>${po.video_url ? `<a class="ghost" href="${po.video_url}" download>Télécharger</a>` : ""}</div>
+            </div>`).join("") || `<div class="muted">Aucune vidéo pour l'instant.</div>`}</div>
+        </div>
+
+        <div class="box"><h3>Personnage</h3>
+          <label>Nom</label><input id="fName" value="${esc(i.name)}">
+          <label>Bio</label><textarea id="fBio">${esc(i.bio)}</textarea>
+          <label>Personnalité</label><input id="fPerso" value="${esc(p.personality)}">
+          <label>Façon de parler</label><input id="fSpeech" value="${esc(p.speech_style)}">
+          <label>Phrase signature</label><input id="fCatch" value="${esc(p.catchphrase)}">
+          <label>Prompt du portrait</label><textarea id="fPrompt" style="min-height:110px">${esc(i.portrait_prompt)}</textarea>
+          <div class="row"><button class="ghost" id="fSave">Enregistrer</button><span class="grow"></span>
+            <button class="ghost" id="fDel" style="color:var(--err)">Supprimer l'influenceur</button></div>
+        </div>
+        ${i.jobs.length ? `<div class="box"><h3>Tâches récentes</h3>${i.jobs.map(j => `<div class="muted" style="font-size:13px">#${j.id} ${KIND[j.kind]} — ${STATUS[j.status]} — ${esc(j.progress || "")}${j.error ? ` <span class="ko">${esc(j.error.slice(0, 200))}</span>` : ""}</div>`).join("")}</div>` : ""}
+      </div>
+    </div>`;
+  $("#drawer").classList.remove("hidden");
+
+  const save = () => api("/api/influencers/" + id, {method: "POST", body: {
+    name: $("#fName").value, bio: $("#fBio").value, portrait_prompt: $("#fPrompt").value,
+    voice_instruct: $("#fVoice").value, voice_ref_text: $("#fRef").value,
+    persona: {personality: $("#fPerso").value, speech_style: $("#fSpeech").value, catchphrase: $("#fCatch").value}}});
+  $("#fSave").onclick = async () => { await save(); toast("Enregistré"); };
+  $("#pFav").onclick = async () => { await api("/api/influencers/" + id, {method: "POST", body: {favorite: i.favorite ? 0 : 1}}); openProfile(id); };
+  $("#pNew").onclick = async () => { await save(); await api(`/api/influencers/${id}/portrait`, {method: "POST", body: {new_seed: true}}); toast("Nouveau portrait en file"); };
+  $("#vNew").onclick = async () => { await save(); await api(`/api/influencers/${id}/voice`, {method: "POST", body: {}}); toast("Nouvelle voix en file"); };
+  $("#fDel").onclick = async () => { if (!confirm(`Supprimer ${i.name} et toutes ses vidéos ?`)) return; await api("/api/influencers/" + id, {method: "DELETE"}); closeProfile(); };
+  $$("#topicChips .chip").forEach(c => { if (c.id !== "moreTopics") c.onclick = () => $("#vTopic").value = c.textContent; });
+  $("#moreTopics").onclick = async () => {
+    $("#moreTopics").textContent = "…";
+    const r = await api(`/api/influencers/${id}/topics`, {method: "POST", body: {}});
+    if (!r.ok) toast("Ollama indisponible : " + (r.error || ""));
+    $("#topicChips").innerHTML = r.topics.map(x => `<span class="chip">${esc(x)}</span>`).join("");
+    $$("#topicChips .chip").forEach(c => c.onclick = () => $("#vTopic").value = c.textContent);
+  };
+  $$("[data-del]").forEach(b => b.onclick = async () => { await api("/api/posts/" + b.dataset.del, {method: "DELETE"}); openProfile(id); });
+  $("#vGo").onclick = async () => {
+    await api("/api/posts", {method: "POST", body: {influencer_id: id, topic: $("#vTopic").value, script: $("#vScript").value,
+      seconds: $("#vSec").value, extra: $("#vExtra").value, preview: $("#vPrev").checked}});
+    toast("Vidéo en file — suis l'avancement dans Tâches"); openProfile(id);
+  };
+}
+
+// ------------------------------------------------------------ fil
+async function loadFeed() {
+  const posts = await api("/api/posts");
+  $("#feed").innerHTML = posts.map(p => `
+    <div class="fitem">
+      <div class="fh"><div class="av" style="${p.portrait_url ? `background-image:url('${p.portrait_url}')` : ""}"></div>
+        <div><b>${esc(p.name)}</b><div class="muted" style="font-size:12px">@${esc(p.handle)}</div></div></div>
+      <video src="${p.video_url}" controls preload="metadata"></video>
+      <div class="cap" style="margin-top:8px">${esc(p.caption || p.topic || "")} <span class="tags">${esc(p.hashtags || "")}</span></div>
+    </div>`).join("") || `<div class="empty-state">Aucune vidéo encore. Ouvre un influenceur et clique sur « Générer la vidéo ».</div>`;
+}
+
+// ------------------------------------------------------------ tâches
+$("#btnFree").onclick = async () => { const r = await api("/api/gpu/free", {method: "POST", body: {}}); toast(r.tts_killed ? "Qwen3-TTS fantôme arrêté, VRAM libérée" : "ComfyUI déchargé"); loadGpu(); };
+async function loadGpu() {
+  const g = await api("/api/gpu");
+  $("#gpuInfo").textContent = g.ok ? `${g.name} : ${(g.used / 1024).toFixed(1)} / ${(g.total / 1024).toFixed(1)} Go utilisés` +
+    (g.procs.length ? " — " + g.procs.map(p => p.mb != null ? `${p.name} ${(p.mb / 1024).toFixed(1)} Go` : p.name).join(", ") : " — aucun programme IA ne l'occupe") : "";
+}
+$("#btnRetry").onclick = async () => { await api("/api/jobs/retry", {method: "POST", body: {}}); loadJobs(); };
+$("#btnClear").onclick = async () => { await api("/api/jobs/clear", {method: "POST", body: {}}); loadJobs(); };
+$("#btnLog").onclick = async () => { const l = $("#log"); l.classList.toggle("hidden"); if (!l.classList.contains("hidden")) l.textContent = (await api("/api/log")).join("\n"); };
+async function loadJobs() {
+  loadGpu().catch(() => {});
+  const js = await api("/api/jobs");
+  $("#jobs").innerHTML = js.map(j => `
+    <div class="job"><span class="muted">#${j.id}</span><span class="k">${KIND[j.kind] || j.kind}</span>
+      <span>${esc(j.name || (j.kind === "voices" ? `lot de ${(j.params && j.params.ids || []).length} voix` : ""))} <span class="muted">— ${esc(j.progress || "")}</span></span>
+      <span style="display:flex;gap:6px;align-items:center"><span class="st ${j.status}">${STATUS[j.status]}</span>
+        ${j.status === "queued" || j.status === "running" ? `<button class="ghost" data-cancel="${j.id}">Annuler</button>` : ""}</span>
+      ${j.error ? `<div class="err">${esc(j.error)}</div>` : ""}
+    </div>`).join("") || `<div class="empty-state">Aucune tâche.</div>`;
+  $$("[data-cancel]").forEach(b => b.onclick = async () => { await api(`/api/jobs/${b.dataset.cancel}/cancel`, {method: "POST", body: {}}); loadJobs(); });
+}
+
+// ------------------------------------------------------------ réglages
+const FIELDS = [
+  ["ComfyUI", [
+    ["comfy_url", "Adresse de ComfyUI"], ["comfy_dir", "Dossier ComfyUI (contient main.py) — pour le démarrage automatique"],
+    ["comfy_python", "Python de ComfyUI (vide = détection auto)"], ["comfy_autostart", "Démarrer ComfyUI automatiquement", "bool"],
+    ["portrait_width", "Largeur portrait", "int"], ["portrait_height", "Hauteur portrait", "int"]]],
+  ["Animation labiale", [
+    ["talk_prompt", "Prompt d'animation", "text"], ["talk_fps", "Images/seconde du workflow", "int"],
+    ["talk_frame_rule", "Règle du nombre d'images", "sel:ltx|wan|none"], ["talk_max_seconds", "Durée max d'un segment (s)", "int"]]],
+  ["Voix (Qwen3-TTS)", [
+    ["tts_python", "python.exe de l'environnement qwen_env"], ["tts_model_design", "Modèle VoiceDesign"],
+    ["tts_model_base", "Modèle de clonage (Base)"], ["tts_language", "Langue"],
+    ["tts_batch", "Voix créées en même temps sur le GPU (réduit tout seul si la mémoire manque)", "int"]]],
+  ["Texte des vidéos", [["llm_engine", "Moteur (auto = Claude Code s'il est installé, sinon Ollama)", "sel:auto|claude|ollama"],
+    ["claude_cli", "Chemin de Claude Code (vide = recherche automatique)"], ["claude_model", "Modèle Claude (vide = celui par défaut)"],
+    ["ollama_url", "Adresse d'Ollama (secours)"], ["ollama_model", "Modèle Ollama", "model"], ["script_seconds", "Durée par défaut (s)", "int"]]],
+  ["Montage", [["ffmpeg", "Chemin de ffmpeg (vide = PATH)"], ["subtitles", "Sous-titres incrustés", "bool"],
+    ["ai_label", "Mention « généré par IA » incrustée (recommandé)", "bool"], ["ai_label_text", "Texte de la mention"]]],
+];
+async function loadSettings() {
+  const {settings: s, ollama_models} = await api("/api/settings");
+  const st = await api("/api/status");
+  const wf = (info) => info.ok ? `<span class="ok">✔ ${info.nodes} nœuds${info.load_audio ? " · audio ✔" : ""}${info.load_image ? " · image ✔" : ""}</span>` : `<span class="ko">✖ ${esc(info.error)}</span>`;
+  let html = FIELDS.map(([title, fs]) => `<div class="box"><h3>${title}</h3>${fs.map(([k, label, type]) => {
+    if (type === "bool") return `<label class="check"><input type="checkbox" name="${k}" ${s[k] ? "checked" : ""}> ${label}</label>`;
+    if (type === "text") return `<label>${label}</label><textarea name="${k}">${esc(s[k])}</textarea>`;
+    if (type && type.startsWith("sel:")) return `<label>${label}</label><select name="${k}">${type.slice(4).split("|").map(o => `<option ${s[k] === o ? "selected" : ""}>${o}</option>`).join("")}</select>`;
+    if (type === "model") return `<label>${label}</label><input name="${k}" list="ollamaList" value="${esc(s[k])}"><datalist id="ollamaList">${ollama_models.map(m => `<option value="${esc(m)}">`).join("")}</datalist>`;
+    return `<label>${label}</label><input name="${k}" value="${esc(s[k])}">`;
+  }).join("")}</div>`).join("");
+  html += `<div class="box"><h3>Workflows ComfyUI</h3>
+    <label>Portrait — workflows/${esc(s.workflow_portrait)}</label><div class="wfinfo">${wf(st.workflow_portrait)}</div>
+    <div class="row"><button type="button" class="ghost" data-imp="portrait">Importer le dernier workflow image exécuté dans ComfyUI</button>
+      <label class="ghost" style="margin:0;cursor:pointer">Charger un JSON (API)<input type="file" accept=".json" data-up="portrait" hidden></label>
+      <button type="button" class="ghost" id="wfReset">Revenir à Z-Image Turbo</button></div>
+    <label>Parole / labial — workflows/${esc(s.workflow_talk)}</label><div class="wfinfo">${wf(st.workflow_talk)}</div>
+    <div class="row"><button type="button" class="ghost" data-imp="talk">Importer le dernier workflow audio exécuté dans ComfyUI</button>
+      <label class="ghost" style="margin:0;cursor:pointer">Charger un JSON (API)<input type="file" accept=".json" data-up="talk" hidden></label></div>
+    <div class="row"><button type="button" class="btn" id="labialAuto">Installer maintenant l'animation labiale (LTX-2.3)</button></div>
+    <div class="muted" style="font-size:13px">Récupère le workflow officiel « LTX-2.3 : Image Audio to Video », le règle en vertical, le convertit et télécharge ses modèles (≈ 40 Go, reprise possible). Au démarrage, elle se lance toute seule une fois les portraits et les voix terminés, pour ne pas ralentir la synthèse vocale.</div>
+    <label class="check"><input type="checkbox" name="labial_auto" ${s.labial_auto ? "checked" : ""}> Installation automatique au démarrage</label></div>
+    <div class="box"><h3>Lots</h3>
+      <div class="row"><button type="button" class="ghost" id="allPortraits">Générer les portraits manquants</button>
+      <button type="button" class="ghost" id="allVoices">Créer les voix manquantes</button>
+      <button type="button" class="ghost" id="allVoicesForce">Recréer toutes les voix</button></div></div>
+    <div><button class="btn" type="submit">Enregistrer les réglages</button></div>`;
+  const f = $("#settingsForm"); f.innerHTML = html;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const data = {};
+    $$("[name]", f).forEach(el => data[el.name] = el.type === "checkbox" ? el.checked : el.value);
+    await api("/api/settings", {method: "POST", body: data}); toast("Réglages enregistrés"); refreshStatus();
+  };
+  $$("[data-imp]", f).forEach(b => b.onclick = async () => {
+    try { const r = await api("/api/workflows/import", {method: "POST", body: {kind: b.dataset.imp}}); toast("Workflow importé : " + r.file); loadSettings(); }
+    catch (e) { toast(e.message, 5000); }
+  });
+  $$("[data-up]", f).forEach(inp => inp.onchange = async () => {
+    const fd = new FormData(); fd.append("kind", inp.dataset.up); fd.append("file", inp.files[0]);
+    try { const r = await api("/api/workflows/upload", {method: "POST", body: fd}); toast("Workflow chargé : " + r.file); loadSettings(); }
+    catch (e) { toast(e.message, 5000); }
+  });
+  $("#labialAuto").onclick = () => { installLabial(); show("grid"); };
+  $("#wfReset").onclick = async () => { await api("/api/workflows/reset_portrait", {method: "POST", body: {}}); loadSettings(); };
+  $("#allPortraits").onclick = async () => { const r = await api("/api/portraits/all", {method: "POST", body: {missing_only: true}}); toast(r.count + " portraits en file"); };
+  $("#allVoices").onclick = async () => { await api("/api/voices/all", {method: "POST", body: {}}); toast("Voix manquantes en file"); };
+  $("#allVoicesForce").onclick = async () => { if (confirm("Recréer les 60 voix ?")) { await api("/api/voices/all", {method: "POST", body: {force: true}}); toast("Toutes les voix en file"); } };
+}
+
+// ------------------------------------------------------------ boucle
+refreshStatus(); refreshLabial(); loadGrid();
+setInterval(() => {
+  refreshStatus(); refreshLabial();
+  if (state.view === "jobs") loadJobs();
+  if (state.view === "grid" && !state.openId) loadGrid();
+}, 5000);

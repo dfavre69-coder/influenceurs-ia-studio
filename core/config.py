@@ -1,0 +1,135 @@
+"""Configuration persistante (data/config.json)."""
+import json
+import os
+import shutil
+import threading
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "data")
+MEDIA = os.path.join(DATA, "media")
+CONFIG_PATH = os.path.join(DATA, "config.json")
+
+DEFAULTS = {
+    "version": 1,
+    # --- ComfyUI ---
+    "comfy_url": "http://127.0.0.1:8188",
+    "comfy_dir": "",              # dossier ComfyUI (contenant main.py) pour démarrage auto
+    "comfy_python": "",           # python de ComfyUI (vide = auto : python_embeded ou venv)
+    "comfy_autostart": True,
+    "workflow_portrait": "portrait_zimage.json",
+    "workflow_talk": "parler.json",
+    "labial_auto": True,          # installe tout seul le workflow LTX-2.3 + ses modèles au démarrage
+    "talk_fps": 24,
+    "talk_frame_rule": "ltx",     # ltx = 8k+1 images ; wan = 4k+1 ; none
+    "talk_max_seconds": 20,       # au-delà, l'audio est découpé en segments
+    "talk_prompt": ("A young content creator talks directly to the camera with natural, "
+                    "expressive facial movements, subtle head motion, blinking, "
+                    "realistic lip movements matching the speech, smartphone vlog style, "
+                    "photorealistic, static camera"),
+    "portrait_width": 768,
+    "portrait_height": 1344,
+    # --- Voix (Qwen3-TTS) ---
+    "tts_python": r"D:\ai\qwen3-tts\qwen_env\Scripts\python.exe",
+    "tts_model_design": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+    "tts_model_base": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+    "tts_language": "French",
+    # --- Texte ---
+    "llm_engine": "auto",         # auto = Claude Code s'il est installé, sinon Ollama ; ou "claude" / "ollama"
+    "claude_cli": "",             # chemin de « claude » (vide = recherche automatique)
+    "claude_model": "",           # vide = modèle par défaut de Claude Code
+    "tts_batch": 4,               # voix créées en même temps sur le GPU (réduit tout seul si la VRAM manque)
+    "ollama_url": "http://127.0.0.1:11434",
+    "ollama_model": "gemma4:12b",
+    "script_seconds": 30,
+    # --- Montage ---
+    "ffmpeg": "",                 # vide = ffmpeg du PATH
+    "ai_label": True,             # mention « Contenu généré par IA » incrustée
+    "ai_label_text": "Personnage et vidéo générés par IA",
+    "subtitles": True,
+    # --- Démarrage ---
+    "auto_portraits_on_first_run": True,
+    "port": 7861,
+}
+
+_lock = threading.Lock()
+_cfg = None
+
+
+def load():
+    global _cfg
+    with _lock:
+        if _cfg is None:
+            os.makedirs(DATA, exist_ok=True)
+            os.makedirs(MEDIA, exist_ok=True)
+            cfg = dict(DEFAULTS)
+            if os.path.exists(CONFIG_PATH):
+                try:
+                    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                        cfg.update(json.load(f))
+                except Exception:
+                    pass
+            _cfg = cfg
+            _save_locked()
+        return _cfg
+
+
+def get(key):
+    return load().get(key, DEFAULTS.get(key))
+
+
+def update(values: dict):
+    load()
+    with _lock:
+        for k, v in values.items():
+            if k in DEFAULTS:
+                default = DEFAULTS[k]
+                if isinstance(default, bool):
+                    v = v in (True, "true", "1", 1, "on")
+                elif isinstance(default, int) and not isinstance(default, bool):
+                    try:
+                        v = int(v)
+                    except (TypeError, ValueError):
+                        continue
+                _cfg[k] = v
+        _save_locked()
+    return _cfg
+
+
+def _save_locked():
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(_cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_PATH)
+
+
+def ffmpeg_bin():
+    p = get("ffmpeg")
+    if p and os.path.exists(p):
+        return p
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    raise RuntimeError("ffmpeg introuvable : installe-le ou indique son chemin dans Réglages.")
+
+
+def ffprobe_bin():
+    ff = ffmpeg_bin()
+    d = os.path.dirname(ff)
+    for name in ("ffprobe.exe", "ffprobe"):
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            return p
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+    raise RuntimeError("ffprobe introuvable (normalement livré avec ffmpeg).")
+
+
+def workflow_path(name):
+    return os.path.join(ROOT, "workflows", name)
+
+
+def influencer_dir(inf_id):
+    p = os.path.join(MEDIA, f"inf_{inf_id:03d}")
+    os.makedirs(p, exist_ok=True)
+    return p

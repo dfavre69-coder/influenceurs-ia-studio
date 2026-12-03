@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Influenceurs IA Studio</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">◉</span> Influenceurs IA <small>Studio</small></div>
+  <nav>
+    <button data-view="grid" class="active">Influenceurs</button>
+    <button data-view="feed">Fil vidéo</button>
+    <button data-view="jobs">Tâches <span id="jobBadge" class="badge hidden"></span></button>
+    <button data-view="settings">Réglages</button>
+  </nav>
+  <div class="status" id="status"></div>
+</header>
+
+<main>
+  <!-- GRILLE -->
+  <section id="view-grid" class="view">
+    <div class="toolbar">
+      <input id="search" placeholder="Rechercher un nom, une ville, un thème…">
+      <div class="seg" id="genderSeg">
+        <button data-g="" class="on">Tous</button><button data-g="F">Femmes</button><button data-g="M">Hommes</button><button data-g="fav">★</button>
+      </div>
+      <span class="grow"></span>
+      <button class="ghost" id="btnNew">+ Nouvel influenceur</button>
+    </div>
+    <div id="progressBanner" class="banner hidden"></div>
+    <div id="labialBanner" class="banner hidden"></div>
+    <div id="grid" class="grid"></div>
+  </section>
+
+  <!-- FIL -->
+  <section id="view-feed" class="view hidden">
+    <div id="feed" class="feed"></div>
+  </section>
+
+  <!-- TÂCHES -->
+  <section id="view-jobs" class="view hidden">
+    <div class="toolbar">
+      <span id="gpuInfo" class="muted"></span>
+      <button class="ghost" id="btnFree" title="Arrête un Qwen3-TTS resté en mémoire et décharge ComfyUI">Libérer la VRAM</button>
+      <button class="ghost" id="btnRetry">Relancer les tâches en erreur</button>
+      <button class="ghost" id="btnClear">Effacer les tâches terminées</button>
+      <span class="grow"></span>
+      <button class="ghost" id="btnLog">Journal</button>
+    </div>
+    <div id="jobs" class="jobs"></div>
+    <pre id="log" class="log hidden"></pre>
+  </section>
+
+  <!-- RÉGLAGES -->
+  <section id="view-settings" class="view hidden">
+    <form id="settingsForm" class="settings"></form>
+  </section>
+</main>
+
+<!-- FICHE INFLUENCEUR -->
+<div id="drawer" class="drawer hidden">
+  <div class="drawer-bg" data-close></div>
+  <aside class="drawer-panel" id="drawerPanel"></aside>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
