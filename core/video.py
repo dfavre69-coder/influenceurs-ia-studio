@@ -122,8 +122,10 @@ def _encoder_args():
         except Exception:
             _nvenc = False
     if _nvenc:
-        return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0", "-pix_fmt", "yuv420p"]
-    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"]
+        return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0", "-maxrate", "12M",
+                "-bufsize", "24M", "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", "25", "-g", "50"]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-maxrate", "12M", "-bufsize", "24M",
+            "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", "25", "-g", "50"]
 
 
 def assemble(clips, audio, script, out):
@@ -144,7 +146,9 @@ def assemble(clips, audio, script, out):
         chain += ",subtitles=subs.ass"     # chemin relatif (cwd = dossier de travail) : pas d'échappement de « C:\ »
     fc = norm + chain + "[vout]"
     tail = ["-filter_complex", fc, "-map", "[vout]", "-map", f"{len(clips)}:a",
-            "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k",
+            "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000",
+            # loudnorm sort en 96/192 kHz : on revient à 48 kHz stéréo, format exigé par les réseaux sociaux
+            "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k",
             "-shortest", "-movflags", "+faststart", os.path.basename(out)]
     try:
         _run(args + _encoder_args() + tail, cwd=work)
