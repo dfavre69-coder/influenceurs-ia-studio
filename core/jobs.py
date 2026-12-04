@@ -401,26 +401,64 @@ def _plan(segs, fmt, timing, post, inf):
 
 
 def _broll_images(plan, work, fmt, jid):
-    """Images d'illustration (Z-Image), créées une fois ; réutilisées en cas de reprise."""
+    """Images d'illustration (Z-Image), créées une fois ; réutilisées en cas de reprise.
+    Avancement affiché en direct. Si une image dépasse le délai (ComfyUI bloqué), les illustrations restantes
+    sont abandonnées : ces tranches redeviennent des tranches où l'influenceur parle (la vidéo continue)."""
     todo = [(i, it) for i, it in enumerate(plan) if it["kind"] == "broll"
             and not os.path.exists(os.path.join(work, f"broll_{i:02d}.png"))]
     if not todo:
-        return
+        return plan
     before_comfy()
     wf0 = comfy.load_workflow(config.get("workflow_portrait"))
     w, h = (config.get("wide_width"), config.get("wide_height")) if fmt == "long" else \
         (config.get("portrait_width"), config.get("portrait_height"))
+    limit = config.get("broll_timeout_s")
+    t_all = time.time()
     for n, (i, it) in enumerate(todo, 1):
         _check_cancel(jid)
-        set_progress(jid, f"Plans d'illustration {n}/{len(todo)} (Z-Image)…")
+        label = f"Plans d'illustration {n}/{len(todo)} (Z-Image)"
+        set_progress(jid, label + "…")
         wf = comfy.patch(wf0, {"prompt": it["prompt"] + ", photorealistic editorial photo, cinematic natural light, "
                                                         "high detail, no text, no watermark, no logo",
                                "negative": "text, watermark, logo, deformed, blurry, cartoon",
                                "seed": random.randint(1, 2**31 - 1), "width": w, "height": h,
                                "prefix": f"influencer_studio/broll_{n:02d}"})
-        item = comfy.pick(comfy.run(wf, lambda m: None), comfy.IMAGE_EXT)
+        t0 = time.time()
+        qstate = {"t": 0.0, "txt": ""}
+
+        def watch():
+            el = time.time() - t0
+            if time.time() - qstate["t"] > 8:          # file d'attente de ComfyUI (autre calcul en cours ?)
+                qstate["t"] = time.time()
+                q = comfy.queue_info()
+                qstate["txt"] = (f" — file ComfyUI : {q[0]} en cours, {q[1]} en attente"
+                                 if q and (q[1] or el > 20) else "")
+            prog = gpu.comfy_progress(comfy.LOG_PATH)
+            last = comfy.status_line()
+            set_progress(jid, f"{label} — {el:.0f} s" + (f", pas {prog[0]}/{prog[1]}" if prog else "")
+                         + qstate["txt"] + (f" — ComfyUI : {last[:90]}" if last and not prog else ""))
+            if el > limit:
+                return ("illustration non terminée après " +
+                        (f"{limit // 60} min" if limit >= 60 else f"{limit} s"))
+            return None
+        try:
+            item = comfy.pick(comfy.run(wf, lambda m: None, watchdog=watch), comfy.IMAGE_EXT)
+        except comfy.Saturated as e:
+            rest = [j for j, _ in todo[n - 1:]]
+            for j in rest:
+                plan[j]["kind"] = "face"
+            log(f"Plans d'illustration : {e} — les {len(rest)} illustration(s) restante(s) sont remplacées par "
+                f"l'influenceur qui parle. Fin du journal ComfyUI :\n{comfy._tail(comfy.LOG_PATH, 6)}")
+            break
         if item:
             comfy.download(item, os.path.join(work, f"broll_{i:02d}.png"))
+            log(f"Illustration {n}/{len(todo)} en {time.time() - t0:.0f} s")
+        else:
+            plan[i]["kind"] = "face"
+    log(f"Plans d'illustration : {time.time() - t_all:.0f} s au total")
+    with open(os.path.join(work, "plan.json"), "w", encoding="utf-8") as f:
+        json.dump(plan, f, ensure_ascii=False)
+    return plan
 
 
 def _broll_clip(plan, i, work, fmt):
@@ -564,7 +602,7 @@ def do_video_anim(job):
                     os.remove(os.path.join(work, old))
             with open(manifest_path, "w", encoding="utf-8") as f:
                 json.dump(manifest, f)
-        _broll_images(plan, work, fmt, jid)
+        plan = _broll_images(plan, work, fmt, jid)
         if engine == "rapide":
             _base_clip(inf, fmt, portrait, jid, tw, th)
             db.update_post(post["id"], status="lèvres en file")

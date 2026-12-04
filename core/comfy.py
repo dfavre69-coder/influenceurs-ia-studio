@@ -413,6 +413,15 @@ def cancel_prompt(pid=None):
         pass
 
 
+def queue_info():
+    """(calculs en cours, calculs en attente) dans la file de ComfyUI, ou None."""
+    try:
+        q = requests.get(url("/queue"), timeout=(3, 10)).json()
+        return len(q.get("queue_running") or []), len(q.get("queue_pending") or [])
+    except Exception:
+        return None
+
+
 def queue_empty():
     try:
         q = requests.get(url("/queue"), timeout=(5, 30)).json()

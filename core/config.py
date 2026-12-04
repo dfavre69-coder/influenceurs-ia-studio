@@ -43,6 +43,7 @@ DEFAULTS = {
     # --- Plans d'illustration (vidéos longues) ---
     "broll_ratio": 35,            # % de tranches remplacées par une illustration (0 = aucune)
     "broll_shorts": False,        # aussi dans les Shorts
+    "broll_timeout_s": 300,       # au-delà, les illustrations restantes sont abandonnées (la vidéo continue)
     "talk_prompt": ("A young content creator talks directly to the camera with natural, "
                     "expressive facial movements, subtle head motion, blinking, "
                     "realistic lip movements matching the speech, smartphone vlog style, "
