@@ -349,8 +349,20 @@ async function loadGpu() {
 $("#btnRetry").onclick = async () => { await api("/api/jobs/retry", {method: "POST", body: {}}); loadJobs(); };
 $("#btnClear").onclick = async () => { await api("/api/jobs/clear", {method: "POST", body: {}}); loadJobs(); };
 $("#btnLog").onclick = async () => { const l = $("#log"); l.classList.toggle("hidden"); if (!l.classList.contains("hidden")) l.textContent = (await api("/api/log")).join("\n"); };
+async function loadComfyState() {
+  const c = await api("/api/comfy/state");
+  $("#comfyState").innerHTML = `<b>ComfyUI</b> (${esc(c.url)}) : ${c.up ? `<span class="ok">répond</span>${c.version ? " — version " + esc(c.version) : ""}`
+      : `<span class="ko">ne répond pas</span>${c.http ? " (HTTP " + c.http + (c.server ? ", serveur « " + esc(c.server) + " »" : "") + ")" : ""}${c.error ? " — " + esc(c.error) : ""}`}
+    ${c.running != null ? ` — file : <b>${c.running}</b> en cours, <b>${c.pending}</b> en attente` : ""}
+    ${c.owned ? " — lancé par l'appli" : c.up ? " — lancé en dehors de l'appli" : ""}${c.args ? " — options : " + esc(c.args) : ""}
+    ${c.running || c.pending ? ` <button class="ghost" id="comfyClear">Vider la file de ComfyUI</button>` : ""}
+    ${c.log ? `<details style="margin-top:6px"><summary class="muted">Dernières lignes de ComfyUI</summary><pre class="log" style="max-height:160px">${esc(c.log)}</pre></details>` : ""}`;
+  const b = $("#comfyClear");
+  if (b) b.onclick = async () => { if (confirm("Vider la file de ComfyUI et interrompre le calcul en cours ?")) { await api("/api/comfy/clear", {method: "POST", body: {}}); toast("File de ComfyUI vidée"); loadComfyState(); } };
+}
 async function loadJobs() {
   loadGpu().catch(() => {});
+  if (!document.querySelector("#comfyState details[open]")) loadComfyState().catch(() => {});
   const js = await api("/api/jobs");
   $("#jobs").innerHTML = js.map(j => `
     <div class="job"><span class="muted">#${j.id}</span><span class="k">${KIND[j.kind] || j.kind}</span>

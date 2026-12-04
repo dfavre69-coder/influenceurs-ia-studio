@@ -14,7 +14,7 @@ from core import comfy, config, db, jobs, labial, lipsync, llm, sage, seed
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 
 
 def media_url(rel):
@@ -171,6 +171,35 @@ def sage_status():
 @app.post("/api/influencers/<int:iid>/reset_base")
 def reset_base(iid):
     db.update_influencer(iid, base_clip=None, base_clip_wide=None)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/comfy/state")
+def comfy_state():
+    """État de ComfyUI vu par l'appli (sans passer par son interface web)."""
+    import requests as rq
+    st = {"url": config.get("comfy_url"), "up": False, "owned": comfy.process_alive() is True,
+          "args": config.get("comfy_args") or "", "log": comfy._tail(comfy.LOG_PATH, 8)}
+    try:
+        r = rq.get(comfy.url("/system_stats"), timeout=(3, 15))
+        st["http"] = r.status_code
+        st["server"] = r.headers.get("Server", "")
+        if r.ok:
+            st["up"] = True
+            dev = (r.json().get("devices") or [{}])[0]
+            st["version"] = (r.json().get("system") or {}).get("comfyui_version", "")
+            st["vram_free"] = round((dev.get("vram_free") or 0) / 2**30, 1)
+    except Exception as e:
+        st["error"] = str(e)[:200]
+    q = comfy.queue_info()
+    if q:
+        st["running"], st["pending"] = q
+    return jsonify(st)
+
+
+@app.post("/api/comfy/clear")
+def comfy_clear():
+    comfy.cancel_prompt()           # vide la file et interrompt le calcul en cours
     return jsonify({"ok": True})
 
 
