@@ -14,7 +14,7 @@ from core import comfy, config, db, jobs, labial, llm, seed
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 
 def media_url(rel):
@@ -25,6 +25,7 @@ def enrich(inf):
     inf["portrait_url"] = media_url(inf.get("portrait"))
     inf["voice_url"] = media_url(inf.get("voice_ref"))
     inf["portrait_wide_url"] = media_url(inf.get("portrait_wide"))
+    inf["voice_test_url"] = media_url(inf.get("voice_test"))
     return inf
 
 
@@ -270,8 +271,43 @@ def regen_portrait(iid):
 
 @app.post("/api/influencers/<int:iid>/voice")
 def regen_voice(iid):
-    jid = jobs.add("voices", influencer_id=iid, params={"ids": [iid], "force": True}, priority=5)
+    replace = bool((request.get_json(force=True) or {}).get("replace_clone"))
+    jid = jobs.add("voices", influencer_id=iid, params={"ids": [iid], "force": True, "replace_clone": replace},
+                   priority=5)
     return jsonify({"ok": True, "job": jid})
+
+
+CLONE_EXT = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".mp4", ".mov", ".mkv", ".webm")
+CONSENT = ("Je certifie que cette voix est la mienne, ou que la personne m'a donné son accord pour la cloner "
+           "et l'utiliser dans des vidéos générées par IA.")
+
+
+@app.post("/api/influencers/<int:iid>/clone")
+def clone_voice(iid):
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"ok": False, "error": "Choisis un fichier audio."}), 400
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext not in CLONE_EXT:
+        return jsonify({"ok": False, "error": "Format non pris en charge (" + ext + ")."}), 400
+    if request.form.get("consent") != "1":
+        return jsonify({"ok": False, "error": "Coche l'attestation de consentement pour cloner une voix."}), 400
+    d = config.influencer_dir(iid)
+    up = os.path.join(d, f"clone_upload_{int(time.time())}{ext}")
+    f.save(up)
+    jid = jobs.add("voice_clone", influencer_id=iid, priority=5,
+                   params={"upload": jobs.rel(up), "text": request.form.get("text", ""), "consent": CONSENT,
+                           "filename": f.filename})
+    return jsonify({"ok": True, "job": jid})
+
+
+@app.post("/api/influencers/<int:iid>/copy_voice")
+def copy_voice(iid):
+    try:
+        jobs.copy_voice(iid, int(request.get_json(force=True)["from"]))
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    return jsonify({"ok": True})
 
 
 @app.post("/api/influencers/<int:iid>/topics")

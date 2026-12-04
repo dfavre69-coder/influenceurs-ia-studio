@@ -156,6 +156,8 @@ def do_voices(job):
     ids = params.get("ids") or [job["influencer_id"]]
     marks = ",".join("?" * len(ids))
     infs = db.q(f"SELECT * FROM influencers WHERE id IN ({marks})", ids)
+    if not params.get("replace_clone"):
+        infs = [i for i in infs if i.get("voice_source") not in ("clone", "copie")]   # voix clonées protégées
     if not params.get("force"):
         infs = [i for i in infs if not (i["voice_ref"] and os.path.exists(absmedia(i["voice_ref"])))]
     if not infs:
@@ -190,7 +192,8 @@ def do_voices(job):
             if ev.get("seconds"):
                 durations.append(ev["seconds"])
             sc = ev.get("score")
-            db.update_influencer(ev["id"], voice_ref=rel(ev["out"]), voice_score=sc,
+            db.update_influencer(ev["id"], voice_ref=rel(ev["out"]), voice_score=sc, voice_source="design",
+                                 voice_consent=None, voice_test=None,
                                  voice_info={**(ev.get("details") or {}), "candidates": ev.get("scores")})
             if sc is not None:
                 scores.append(sc)
@@ -212,9 +215,52 @@ def do_voices(job):
         raise RuntimeError(f"{len(errors)} voix en échec : " + " | ".join(errors[:3]))
 
 
+def do_voice_clone(job):
+    """Clone une voix existante à partir d'un extrait audio (attestation de consentement obligatoire)."""
+    params = job["params"] or {}
+    inf = db.q1("SELECT * FROM influencers WHERE id=?", (job["influencer_id"],))
+    if not params.get("consent"):
+        raise RuntimeError("Clonage refusé : l'attestation de consentement n'a pas été cochée.")
+    d = config.influencer_dir(inf["id"])
+    stamp = int(time.time())
+    src = os.path.join(d, f"clone_source_{stamp}.wav")
+    set_progress(job["id"], "Conversion de l'extrait…")
+    video.to_wav(absmedia(params["upload"]), src)
+    out = os.path.join(d, f"voix_clone_{stamp}.wav")
+    test_out = os.path.join(d, f"voix_clone_test_{stamp}.wav")
+
+    def prog(ev):
+        if ev.get("step") == "clone":
+            set_progress(job["id"], {"ref": f"Extrait choisi ({ev.get('seconds')} s), transcription par Whisper…",
+                                     "test": "Phrase test avec la voix clonée…"}.get(ev.get("stage"), "Clonage…"))
+    res = tts.prepare_clone(src, out, test_out, params.get("text", ""), prog, log)
+    db.update_influencer(inf["id"], voice_ref=rel(out), voice_ref_text=res["text"], voice_score=res["score"],
+                         voice_source="clone", voice_test=rel(test_out),
+                         voice_info={**(res.get("details") or {}), "extrait_s": res.get("ref_seconds"),
+                                     "extrait_note": res.get("ref_score")},
+                         voice_consent=json.dumps({"attestation": params["consent"], "date": time.strftime("%Y-%m-%d %H:%M"),
+                                                   "fichier": params.get("filename", "")}, ensure_ascii=False))
+    log(f"Voix clonée pour {inf['name']} : note {res['score']}/100 (extrait de {res.get('ref_seconds')} s)")
+
+
+def copy_voice(dst_id, src_id):
+    """Donne à un influenceur la voix d'un autre (copie du fichier de référence)."""
+    import shutil
+    src = db.q1("SELECT * FROM influencers WHERE id=?", (src_id,))
+    if not (src and src["voice_ref"] and os.path.exists(absmedia(src["voice_ref"]))):
+        raise RuntimeError("Cet influenceur n'a pas encore de voix.")
+    out = os.path.join(config.influencer_dir(dst_id), f"voix_copie_{int(time.time())}.wav")
+    shutil.copyfile(absmedia(src["voice_ref"]), out)
+    db.update_influencer(dst_id, voice_ref=rel(out), voice_ref_text=src["voice_ref_text"],
+                         voice_score=src.get("voice_score"), voice_info=src.get("voice_info"),
+                         voice_source="copie", voice_test=src.get("voice_test"),
+                         voice_consent=json.dumps({"copie_de": src["name"]}, ensure_ascii=False))
+
+
 def improve_weak_voices():
     """Recrée (meilleure de 5 candidates) les voix notées sous le seuil ou jamais notées (anciennes versions)."""
-    rows = db.q("SELECT id FROM influencers WHERE voice_score IS NULL OR voice_score < ?", (config.get("voice_min_score"),))
+    rows = db.q("SELECT id FROM influencers WHERE (voice_score IS NULL OR voice_score < ?) "
+                "AND COALESCE(voice_source,'design') NOT IN ('clone','copie')", (config.get("voice_min_score"),))
     ids = [r["id"] for r in rows]
     for k in range(0, len(ids), VOICE_BATCH):
         add("voices", params={"ids": ids[k:k + VOICE_BATCH], "force": True, "retry": True, "candidates": 5},
@@ -502,12 +548,13 @@ def _check_cancel(jid):
         raise InterruptedError("Annulée")
 
 
-HANDLERS = {"portrait": do_portrait, "voices": do_voices,
+HANDLERS = {"portrait": do_portrait, "voices": do_voices, "voice_clone": do_voice_clone,
             "video": do_video_voice,          # ancien nom (file créée par une version précédente)
             "video_voice": do_video_voice, "video_anim": do_video_anim}
 
 # Moteur occupé par chaque type de tâche : la file enchaîne de préférence les tâches du moteur déjà chargé.
-RESOURCE = {"portrait": "comfy", "video_anim": "comfy", "voices": "tts", "video_voice": "tts", "video": "tts"}
+RESOURCE = {"portrait": "comfy", "video_anim": "comfy", "voices": "tts", "voice_clone": "tts",
+            "video_voice": "tts", "video": "tts"}
 _last_resource = [None]
 
 
@@ -522,7 +569,7 @@ def worker():
             cond += " AND id NOT IN (" + ",".join(str(int(j)) for j in skip) + ")"
         if now < _comfy_wait_until:
             # ComfyUI absent : on avance les tâches qui n'en ont pas besoin (voix…)
-            cond += " AND kind IN ('voices','video_voice','video')"
+            cond += " AND kind IN ('voices','voice_clone','video_voice','video')"
         same = [k for k, r in RESOURCE.items() if r == _last_resource[0]]
         affinity = ("CASE WHEN kind IN (" + ",".join(f"'{k}'" for k in same) + ") THEN 0 ELSE 1 END, ") if same else ""
         job = db.q1(f"SELECT * FROM jobs WHERE {cond} ORDER BY priority DESC, {affinity}id LIMIT 1")

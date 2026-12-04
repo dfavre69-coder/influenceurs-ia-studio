@@ -99,6 +99,18 @@ Dans les vidéos, chaque phrase est **réécoutée par Whisper** ; celles qui so
 
 La note de chaque voix s'affiche sur sa carte (🎙 vert, jaune ou rouge) et dans sa fiche, avec ce que Whisper a entendu. **Réglages › Lots › Améliorer les voix faibles ou non notées** recrée les voix existantes (dont celles des versions précédentes) selon ce procédé. Whisper passe par `transformers`, déjà installé avec Qwen3-TTS ; son modèle (~1,6 Go) se télécharge au premier usage. Sans Whisper, la note repose sur les autres critères.
 
+## Cloner une voix existante
+
+Fiche d'un influenceur › **Voix › 🧬 Cloner une voix…** :
+
+1. envoie un extrait audio ou vidéo (WAV, MP3, M4A, FLAC, OGG, MP4…) : idéalement 10 à 30 s de parole nette, une seule voix, sans musique ;
+2. **coche l'attestation** : la voix est la tienne, ou la personne a donné son accord pour la cloner et l'utiliser dans des vidéos générées par IA (obligatoire ; enregistrée avec la date et le nom du fichier) ;
+3. l'appli choisit le meilleur passage de 8 à 15 s (coupé dans les pauses), le nettoie, le fait retranscrire par Whisper (ou utilise le texte exact si tu le fournis), puis fait dire une **phrase test** à la voix clonée et la **note sur 100**. Tu peux écouter l'extrait retenu et la phrase test.
+
+Une voix clonée (🧬) n'est **jamais remplacée** par « Recréer toutes les voix » ni par « Améliorer les voix faibles » : seul le bouton « Remplacer par une voix inventée » de sa fiche le fait, après confirmation. Le menu **« Copier la voix d'un autre influenceur »** donne la même voix à plusieurs personnages.
+
+Rappel : cloner la voix d'une personne sans son accord, ou faire passer une vidéo générée pour une vraie prise de parole, peut lui nuire et engager ta responsabilité. La mention « générée par IA » reste incrustée dans les vidéos.
+
 ## Utilisation
 
 - **Influenceurs** : la grille des 60 profils (filtre femmes/hommes/favoris, recherche). Clique sur un profil pour :

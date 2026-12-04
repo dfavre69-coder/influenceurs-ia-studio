@@ -210,3 +210,9 @@ def assemble(clips, audio, sections, starts, out, fmt="short"):
         _nvenc = False                      # NVENC refusé (pilote, session pleine…) : repli logiciel
         _run(args + _encoder_args() + tail, cwd=work)
     return out
+
+
+def to_wav(src, out, sr=24000):
+    """N'importe quel fichier audio ou vidéo -> WAV mono (extrait à cloner)."""
+    _run([config.ffmpeg_bin(), "-y", "-i", src, "-vn", "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", out])
+    return out

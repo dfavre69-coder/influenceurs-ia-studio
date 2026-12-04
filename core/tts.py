@@ -165,3 +165,19 @@ def speak(ref_audio, ref_text, text, out, on_progress=lambda e: None, log=lambda
     if not os.path.exists(out):
         raise RuntimeError("Qwen3-TTS n'a pas produit de fichier audio.")
     return result.get("section_starts", [0.0])
+
+
+def prepare_clone(source, out, test_out, text, on_progress, log=lambda m: None):
+    """Extrait choisi, nettoyé, retranscrit, puis testé. Renvoie l'évènement final (texte, note, détails)."""
+    result = {}
+
+    def prog(ev):
+        if ev.get("step") == "clone_done":
+            result.update(ev)
+        on_progress(ev)
+    _run({"mode": "prepare_clone", "model_base": config.get("tts_model_base"), "language": config.get("tts_language"),
+          "asr_model": config.get("asr_model"), "source": source, "out": out, "test_out": test_out,
+          "text": text}, prog, log)
+    if not result:
+        raise RuntimeError("Le clonage n'a rien produit.")
+    return result

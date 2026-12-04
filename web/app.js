@@ -12,7 +12,7 @@ const api = async (url, opt = {}) => {
 };
 const copyText = async (t) => { try { await navigator.clipboard.writeText(t); toast("Description copiée"); } catch (e) { prompt("Copie ce texte :", t); } };
 const toast = (m, ms = 2600) => { const t = $("#toast"); t.textContent = m; t.classList.remove("hidden"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), ms); };
-const KIND = {portrait: "Portrait", voices: "Voix", video: "Vidéo", video_voice: "Vidéo · voix", video_anim: "Vidéo · animation"};
+const KIND = {portrait: "Portrait", voices: "Voix", voice_clone: "Clonage de voix", video: "Vidéo", video_voice: "Vidéo · voix", video_anim: "Vidéo · animation"};
 const STATUS = {queued: "en file", running: "en cours", done: "terminé", error: "erreur", cancelled: "annulé"};
 
 let state = {view: "grid", gender: "", q: "", openId: null, status: {}};
@@ -84,7 +84,7 @@ async function loadGrid() {
       <div class="ring"></div>
       <div class="ph ${i.portrait_url ? "" : "empty"}" style="${i.portrait_url ? `background-image:url('${i.portrait_url}')` : ""}">
         ${i.portrait_url ? "" : esc(i.name.split(" ").map(w => w[0]).join(""))}</div>
-      <div class="flags">${i.favorite ? '<span class="flag fav">★</span>' : ""}${i.voice_url ? `<span class="flag" title="Qualité estimée de la voix" style="color:${i.voice_score == null ? "#ccc" : i.voice_score >= 80 ? "#7ef0a6" : i.voice_score >= 65 ? "#f6d77a" : "#ff9b9b"}">🎙 ${i.voice_score == null ? "" : Math.round(i.voice_score)}</span>` : ""}${i.posts ? `<span class="flag">▶ ${i.posts}</span>` : ""}</div>
+      <div class="flags">${i.favorite ? '<span class="flag fav">★</span>' : ""}${i.voice_url ? `<span class="flag" title="${i.voice_source === "clone" ? "Voix clonée" : "Qualité estimée de la voix"}" style="color:${i.voice_score == null ? "#ccc" : i.voice_score >= 80 ? "#7ef0a6" : i.voice_score >= 65 ? "#f6d77a" : "#ff9b9b"}">${i.voice_source === "clone" ? "🧬" : "🎙"} ${i.voice_score == null ? "" : Math.round(i.voice_score)}</span>` : ""}${i.posts ? `<span class="flag">▶ ${i.posts}</span>` : ""}</div>
       <div class="info"><div class="name">${esc(i.name)}, ${i.age}</div>
         <div class="handle">@${esc(i.handle)} · ${esc(i.city)}</div>
         <span class="niche">${esc(i.niche)}</span></div>
@@ -126,7 +126,23 @@ async function openProfile(id) {
           <textarea id="fVoice">${esc(i.voice_instruct)}</textarea>
           <label>Phrase de référence</label>
           <textarea id="fRef">${esc(i.voice_ref_text)}</textarea>
-          <div class="row"><button class="ghost" id="vNew">↻ Recréer la voix</button></div>
+          ${i.voice_source === "clone" ? `<div class="muted" style="font-size:12px;margin-top:6px">🧬 Voix clonée${(() => { try { const c = JSON.parse(i.voice_consent || "{}"); return c.date ? " le " + esc(c.date) + (c.fichier ? " depuis « " + esc(c.fichier) + " »" : "") + " — consentement attesté" : ""; } catch (e) { return ""; } })()}</div>
+            ${i.voice_test_url ? `<label>Phrase test avec la voix clonée</label><audio controls src="${i.voice_test_url}?${t}"></audio>` : ""}`
+          : i.voice_source === "copie" ? `<div class="muted" style="font-size:12px;margin-top:6px">🔁 Voix copiée d'un autre influenceur</div>` : ""}
+          <div class="row"><button class="ghost" id="vNew">↻ ${["clone", "copie"].includes(i.voice_source) ? "Remplacer par une voix inventée" : "Recréer la voix"}</button>
+            <button class="ghost" id="vCloneBtn">🧬 Cloner une voix…</button></div>
+          <div id="vCloneBox" class="hidden" style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px">
+            <label>Extrait audio ou vidéo (idéal : 10 à 30 s de parole nette, une seule voix, sans musique)</label>
+            <input type="file" id="cFile" accept="audio/*,video/*,.wav,.mp3,.m4a,.flac,.ogg,.mp4">
+            <label>Texte exact prononcé (facultatif : sinon Whisper le retranscrit et choisit le meilleur passage)</label>
+            <textarea id="cText" style="min-height:50px"></textarea>
+            <label class="check" style="display:flex;gap:8px;align-items:flex-start;color:var(--text);font-size:13px;margin-top:8px">
+              <input type="checkbox" id="cConsent" style="width:auto;margin-top:3px">
+              <span>Je certifie que cette voix est la mienne, ou que la personne m'a donné son accord pour la cloner et l'utiliser dans des vidéos générées par IA.</span></label>
+            <div class="row"><button class="btn" id="cGo">Cloner cette voix</button></div>
+          </div>
+          <div class="row" style="align-items:center"><select id="vCopyFrom" style="flex:1"><option value="">Copier la voix d'un autre influenceur…</option></select>
+            <button class="ghost" id="vCopy">Copier</button></div>
         </div>
       </div>
       <div>
@@ -182,7 +198,30 @@ async function openProfile(id) {
   $("#pWide").onclick = async () => { await save(); await api(`/api/influencers/${id}/portrait`, {method: "POST", body: {new_seed: false, wide: true}}); toast("Portrait 16:9 en file"); };
   $("#pLong").onclick = () => { closeProfile(); state.longInf = id; show("long"); };
   $("#pNew").onclick = async () => { await save(); await api(`/api/influencers/${id}/portrait`, {method: "POST", body: {new_seed: true}}); toast("Nouveau portrait en file"); };
-  $("#vNew").onclick = async () => { await save(); await api(`/api/influencers/${id}/voice`, {method: "POST", body: {}}); toast("Nouvelle voix en file"); };
+  $("#vNew").onclick = async () => {
+    const isClone = ["clone", "copie"].includes(i.voice_source);
+    if (isClone && !confirm("Remplacer la voix clonée par une voix inventée d'après la description ?")) return;
+    await save(); await api(`/api/influencers/${id}/voice`, {method: "POST", body: {replace_clone: isClone}}); toast("Nouvelle voix en file");
+  };
+  $("#vCloneBtn").onclick = () => $("#vCloneBox").classList.toggle("hidden");
+  $("#cGo").onclick = async () => {
+    const f = $("#cFile").files[0];
+    if (!f) return toast("Choisis d'abord un fichier audio");
+    if (!$("#cConsent").checked) return toast("Coche l'attestation pour cloner une voix", 4000);
+    const fd = new FormData(); fd.append("file", f); fd.append("text", $("#cText").value); fd.append("consent", "1");
+    try { await api(`/api/influencers/${id}/clone`, {method: "POST", body: fd}); toast("Clonage en file — la voix sera testée et notée"); openProfile(id); }
+    catch (e) { toast(e.message, 5000); }
+  };
+  api("/api/influencers").then(all => {
+    $("#vCopyFrom").innerHTML += all.filter(x => x.id !== id && x.voice_url)
+      .map(x => `<option value="${x.id}">${esc(x.name)}${x.voice_score != null ? " — " + Math.round(x.voice_score) + "/100" : ""}${x.voice_source === "clone" ? " (clonée)" : ""}</option>`).join("");
+  });
+  $("#vCopy").onclick = async () => {
+    const from = $("#vCopyFrom").value;
+    if (!from) return toast("Choisis l'influenceur dont copier la voix");
+    try { await api(`/api/influencers/${id}/copy_voice`, {method: "POST", body: {from: +from}}); toast("Voix copiée"); openProfile(id); }
+    catch (e) { toast(e.message, 4000); }
+  };
   $("#fDel").onclick = async () => { if (!confirm(`Supprimer ${i.name} et toutes ses vidéos ?`)) return; await api("/api/influencers/" + id, {method: "DELETE"}); closeProfile(); };
   $$("#topicChips .chip").forEach(c => { if (c.id !== "moreTopics") c.onclick = () => $("#vTopic").value = c.textContent; });
   $("#moreTopics").onclick = async () => {

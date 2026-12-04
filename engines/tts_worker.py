@@ -355,8 +355,88 @@ def run_speak(job):
     progress(step="speak_done", out=job["out"], section_starts=starts, duration=round(pos / sr, 2))
 
 
+# ---------------------------------------------------------------- clonage d'une voix existante
+CLONE_TEST = ("Salut, c'est un petit test de ma voix. Aujourd'hui je te parle de mes découvertes du moment, "
+              "et tu me dis tout en commentaire !")
+
+
+def best_window(wav, sr, min_s=8.0, max_s=15.0):
+    """Choisit le passage de 8 à 15 s le plus parlé, coupé dans des pauses (référence de clonage idéale)."""
+    import numpy as np
+    total = len(wav) / sr
+    if total <= max_s:
+        return 0, len(wav)
+    frame = int(sr * 0.02)
+    n = len(wav) // frame
+    energy = np.array([float(np.mean(wav[k * frame:(k + 1) * frame] ** 2)) + 1e-10 for k in range(n)])
+    voiced = energy > np.max(energy) * 10 ** (-35 / 10)
+    pauses, run = [0], 0                     # milieux des pauses d'au moins 0,25 s (en trames)
+    for k, v in enumerate(voiced):
+        if not v:
+            run += 1
+        else:
+            if run >= 12:
+                pauses.append(k - run // 2)
+            run = 0
+    pauses.append(n)
+    best, best_score = (0, int(max_s / 0.02)), -1
+    for a in pauses:
+        for b in pauses:
+            d = (b - a) * 0.02
+            if min_s <= d <= max_s:
+                sc = voiced[a:b].mean() + d / 100          # le plus parlé, à peine favorisé s'il est plus long
+                if sc > best_score:
+                    best, best_score = (a, b), sc
+    if best_score < 0:                       # aucune pause exploitable : coupe franche au début
+        return 0, int(max_s * sr)
+    return best[0] * frame, best[1] * frame
+
+
+def run_prepare_clone(job):
+    """Prépare une voix clonée : meilleur passage, nettoyage, transcription Whisper, phrase test notée."""
+    import numpy as np
+    import soundfile as sf
+    lang = job.get("language", "French")
+    wav, sr = sf.read(job["source"], dtype="float32", always_2d=False)
+    if wav.ndim > 1:
+        wav = wav.mean(axis=1)
+    text = (job.get("text") or "").strip()
+    a, b = (0, len(wav)) if text else best_window(wav, sr)   # texte fourni : on garde l'extrait entier
+    if text and len(wav) / sr > 25:
+        progress(step="warning", message="Extrait de plus de 25 s avec texte fourni : le clonage sera plus lent ; "
+                                         "un extrait de 8 à 15 s suffit.")
+    ref = polish(wav[a:b], sr)
+    progress(step="clone", stage="ref", seconds=round(len(ref) / sr, 1))
+    asr = get_asr(job["asr_model"]) if job.get("asr_model") else None
+    if not text:
+        if asr is None:
+            raise RuntimeError("Whisper indisponible : colle le texte exact prononcé dans l'extrait.")
+        text = transcribe(asr, ref, sr, lang).strip()
+        if len(text.split()) < 4:
+            raise RuntimeError("Whisper n'a presque rien compris dans cet extrait : choisis un passage plus net, "
+                               "sans musique, ou colle le texte exact.")
+    save(job["out"], ref, sr)
+    # qualité de l'extrait lui-même (bruit, saturation)
+    ref_score, ref_det = score_audio(ref, sr, text, None, lang)
+    # phrase test avec la voix clonée : c'est elle qui juge le clonage
+    progress(step="clone", stage="test")
+    model = load_model(job["model_base"])
+    prompt = model.create_voice_clone_prompt(ref_audio=job["out"], ref_text=text)
+    _prompts[(job["out"], os.path.getmtime(job["out"]))] = prompt
+    wavs, sr2 = model.generate_voice_clone(text=[CLONE_TEST], language=[lang], voice_clone_prompt=prompt,
+                                           max_new_tokens=2048)
+    save(job["test_out"], np.asarray(wavs[0], dtype="float32"), sr2)
+    sc, det = score_audio(wavs[0], sr2, CLONE_TEST, asr, lang)
+    det["extrait_snr_db"] = ref_det.get("snr_db")
+    det["extrait_saturation"] = ref_det.get("saturation")
+    progress(step="clone_done", out=job["out"], test_out=job["test_out"], text=text, score=round(sc),
+             details=det, ref_seconds=round(len(ref) / sr, 1), ref_score=round(ref_score))
+
+
 def handle(job):
-    if job["mode"] == "design":
+    if job["mode"] == "prepare_clone":
+        run_prepare_clone(job)
+    elif job["mode"] == "design":
         run_design(job)
     elif job["mode"] == "speak":
         run_speak(job)
