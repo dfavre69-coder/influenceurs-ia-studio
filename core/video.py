@@ -167,7 +167,7 @@ def _encoder_args():
             "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", "25", "-g", "50"]
 
 
-def assemble(clips, audio, sections, starts, out, fmt="short"):
+def assemble(clips, audio, sections, starts, out, fmt="short", durations=None):
     """Un seul encodage : clips mis au format (1080×1920 ou 1920×1080), enchaînés, voix propre,
     sous-titres, mention IA ; un fichier .srt est écrit à côté de la vidéo."""
     global _nvenc
@@ -193,6 +193,10 @@ def assemble(clips, audio, sections, starts, out, fmt="short"):
                      f"crop={w}:{h}:(iw-{w})/2:(ih-{h})/3,fps=25,setsar=1[v{i}];")
         else:
             norm += f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=25,setsar=1[v{i}];"
+        if durations and i < len(durations) and durations[i]:
+            # chaque morceau est recalé à la durée exacte de son audio : pas de dérive des lèvres sur la voix
+            norm = norm[:-len(f"[v{i}];")] + (f",tpad=stop_mode=clone:stop_duration=2,trim=duration={durations[i]:.3f},"
+                                              f"setpts=PTS-STARTPTS[v{i}];")
     chain = "".join(f"[v{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=0,tpad=stop_mode=clone:stop_duration=3"
     if burn or label:
         chain += ",subtitles=subs.ass"     # chemin relatif (cwd = dossier de travail) : pas d'échappement de « C:\\ »
@@ -215,4 +219,39 @@ def assemble(clips, audio, sections, starts, out, fmt="short"):
 def to_wav(src, out, sr=24000):
     """N'importe quel fichier audio ou vidéo -> WAV mono (extrait à cloner)."""
     _run([config.ffmpeg_bin(), "-y", "-i", src, "-vn", "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", out])
+    return out
+
+
+def silence(seconds, out, sr=24000):
+    _run([config.ffmpeg_bin(), "-y", "-f", "lavfi", "-i", f"anullsrc=r={sr}:cl=mono", "-t", f"{seconds:.3f}",
+          "-c:a", "pcm_s16le", out])
+    return out
+
+
+def pingpong(src, out):
+    """Clip de base joué à l'endroit puis à l'envers : boucle sans saut, de durée illimitée."""
+    _run([config.ffmpeg_bin(), "-y", "-i", src, "-filter_complex",
+          "[0:v]fps=25,setsar=1,split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-an",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", out])
+    return out
+
+
+def loop_cut(src, offset, seconds, out):
+    """Extrait `seconds` secondes de la boucle `src` à partir de `offset` (continuité d'une tranche à l'autre)."""
+    _run([config.ffmpeg_bin(), "-y", "-stream_loop", "-1", "-i", src, "-ss", f"{offset:.3f}", "-t", f"{seconds:.3f}",
+          "-an", "-r", "25", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", out])
+    return out
+
+
+def still_clip(image, seconds, out, fmt="long", variant=0):
+    """Plan d'illustration : lent zoom avant ou arrière, légèrement décentré selon la variante."""
+    w, h = SIZES[fmt]
+    frames = max(2, int(seconds * 25) + 1)
+    step = 0.10 / frames
+    z = f"min(1.0+{step:.6f}*on,1.10)" if variant % 2 == 0 else f"max(1.10-{step:.6f}*on,1.0)"
+    x = ["iw/2-(iw/zoom/2)", "iw*0.45-(iw/zoom/2)", "iw*0.55-(iw/zoom/2)"][variant % 3]
+    vf = (f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
+          f"zoompan=z='{z}':d={frames}:x='{x}':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps=25")
+    _run([config.ffmpeg_bin(), "-y", "-loop", "1", "-i", image, "-vf", vf, "-t", f"{seconds:.3f}",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-an", out])
     return out

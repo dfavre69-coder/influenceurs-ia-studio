@@ -40,7 +40,7 @@ def is_up(timeout=2):
         return False
 
 
-_start_lock = __import__("threading").Lock()
+_start_lock = __import__("threading").RLock()   # réentrant : relance sans SageAttention
 LOG_PATH = os.path.join(config.DATA, "comfyui.log")
 
 
@@ -114,7 +114,10 @@ def ensure_started(log=lambda m: None, wait=600):
             flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             logf = open(LOG_PATH, "w", encoding="utf-8", errors="replace")
             env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-            _proc = subprocess.Popen([py, "-u", "main.py", "--port", port], cwd=d, stdout=logf,
+            extra = (config.get("comfy_args") or "").split()
+            if extra:
+                log("Options de ComfyUI : " + " ".join(extra))
+            _proc = subprocess.Popen([py, "-u", "main.py", "--port", port] + extra, cwd=d, stdout=logf,
                                      stderr=subprocess.STDOUT, creationflags=flags, env=env)
         t0 = time.time()
         while time.time() - t0 < wait:
@@ -122,6 +125,14 @@ def ensure_started(log=lambda m: None, wait=600):
                 log(f"ComfyUI prêt en {int(time.time() - t0)} s.")
                 return True
             if _proc.poll() is not None:
+                args = config.get("comfy_args") or ""
+                if "--use-sage-attention" in args:
+                    # option incompatible avec cette installation : on la retire et on relance sans
+                    config.update({"comfy_args": " ".join(a for a in args.split() if a != "--use-sage-attention")})
+                    log("ComfyUI ne démarre pas avec SageAttention : option retirée, relance normale. "
+                        "Fin du journal :\n" + _tail(LOG_PATH, 6))
+                    _proc = None
+                    return ensure_started(log, wait)
                 raise RuntimeError("ComfyUI s'est arrêté au démarrage (code " + str(_proc.returncode) +
                                    "). Fin du journal data/comfyui.log :\n" + _tail(LOG_PATH))
             time.sleep(2)
@@ -141,6 +152,21 @@ def stop():
         except Exception:
             pass
     _proc = None
+
+
+def owned():
+    """Vrai si ComfyUI a été démarré par l'appli (on peut alors le relancer avec d'autres options)."""
+    return process_alive() is True or (config.get("comfy_autostart") and bool(config.get("comfy_dir"))
+                                       and os.path.exists(os.path.join(config.get("comfy_dir"), "main.py")))
+
+
+def restart_with(args, log=lambda m: None):
+    """Relance ComfyUI avec des options (ex. --lowvram) et les garde pour la suite."""
+    config.update({"comfy_args": args})
+    cancel_prompt()
+    stop()
+    time.sleep(3)
+    ensure_started(log)
 
 
 def status_line():
@@ -306,6 +332,10 @@ def describe(name):
 
 
 # ---------------------------------------------------------------- exécution
+class Saturated(RuntimeError):
+    """La surveillance a détecté une mémoire vidéo saturée avec un calcul bloqué ou très ralenti."""
+
+
 class Busy(RuntimeError):
     """ComfyUI ne répond plus depuis trop longtemps alors que son processus tourne encore."""
 
@@ -317,7 +347,7 @@ def process_alive():
     return _proc.poll() is None
 
 
-def run(wf, log=lambda m: None, timeout=4 * 3600, unresponsive_limit=900):
+def run(wf, log=lambda m: None, timeout=4 * 3600, unresponsive_limit=900, watchdog=None):
     """Exécute un workflow. Pendant le chargement d'un gros modèle (LTX-2.3 : ~24 Go), ComfyUI peut rester
     plusieurs minutes sans répondre : ce n'est PAS un plantage, on attend (jusqu'à 15 min de silence)."""
     client_id = uuid.uuid4().hex
@@ -357,7 +387,11 @@ def run(wf, log=lambda m: None, timeout=4 * 3600, unresponsive_limit=900):
                     pid = None                                  # déjà terminée : rien à annuler
                     raise RuntimeError("Erreur ComfyUI : " + str(err)[:800])
                 return _collect(entry.get("outputs", {}))
-            if time.time() - last_log > 15:
+            if watchdog is not None:
+                why = watchdog()
+                if why:
+                    raise Saturated(why)
+            elif time.time() - last_log > 15:
                 last_log = time.time()
                 log(f"ComfyUI travaille… {int(time.time() - t0)} s")
         raise TimeoutError("ComfyUI : délai dépassé")

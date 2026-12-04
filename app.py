@@ -9,12 +9,12 @@ import webbrowser
 
 from flask import Flask, abort, jsonify, request, send_from_directory
 
-from core import comfy, config, db, jobs, labial, llm, seed
+from core import comfy, config, db, jobs, labial, lipsync, llm, sage, seed
 
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "1.5.0"
+VERSION = "2.0.0"
 
 
 def media_url(rel):
@@ -26,6 +26,8 @@ def enrich(inf):
     inf["voice_url"] = media_url(inf.get("voice_ref"))
     inf["portrait_wide_url"] = media_url(inf.get("portrait_wide"))
     inf["voice_test_url"] = media_url(inf.get("voice_test"))
+    inf["base_clip_url"] = media_url(inf.get("base_clip"))
+    inf["base_clip_wide_url"] = media_url(inf.get("base_clip_wide"))
     return inf
 
 
@@ -135,6 +137,41 @@ def labial_status():
     st["installed"] = os.path.exists(config.workflow_path(config.get("workflow_talk")))
     st["missing"] = [m["name"] for m in labial.missing_models()]
     return jsonify(st)
+
+
+@app.post("/api/lipsync/install")
+def lipsync_install():
+    lipsync.STATE["error"] = ""
+    lipsync.start_install(jobs.log)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/lipsync/status")
+def lipsync_status():
+    st = dict(lipsync.STATE)
+    st["ready"] = lipsync.ready()
+    st["engine"] = config.get("talk_engine")
+    st["version"] = lipsync.version() if st["ready"] or st["running"] else config.get("lipsync_version")
+    return jsonify(st)
+
+
+@app.post("/api/sage/install")
+def sage_install():
+    sage.start_install(jobs.log)
+    return jsonify({"ok": True})
+
+
+@app.get("/api/sage/status")
+def sage_status():
+    st = dict(sage.STATE)
+    st["enabled"] = sage.enabled()
+    return jsonify(st)
+
+
+@app.post("/api/influencers/<int:iid>/reset_base")
+def reset_base(iid):
+    db.update_influencer(iid, base_clip=None, base_clip_wide=None)
+    return jsonify({"ok": True})
 
 
 @app.get("/api/gpu")

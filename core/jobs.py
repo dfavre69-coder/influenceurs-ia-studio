@@ -7,7 +7,7 @@ import threading
 import time
 import traceback
 
-from . import comfy, config, db, labial, llm, seed, tts, video
+from . import comfy, config, db, gpu, labial, lipsync, llm, seed, tts, video
 
 _wake = threading.Event()
 _comfy_wait_until = 0.0
@@ -108,8 +108,9 @@ def migrate_queue():
 
 # ---------------------------------------------------------------- exécutants
 def before_comfy():
-    """Qwen3-TTS ne doit plus occuper la carte graphique quand ComfyUI travaille."""
+    """Qwen3-TTS et LatentSync ne doivent plus occuper la carte graphique quand ComfyUI travaille."""
     tts.kill_leftover(log)
+    lipsync.kill(log)
     comfy.ensure_started(log)
 
 
@@ -297,7 +298,7 @@ def do_video_voice(job):
 
     fmt = post.get("format") or "short"
     engine = "Claude" if llm.engine() == "claude" else "Ollama"
-    scene, titles, meta = params.get("scene", ""), [], {}
+    scene, titles, meta, brolls = params.get("scene", ""), [], {}, []
     t0 = time.time()
     if fmt == "long":
         if post["script"]:                       # texte fourni : gardé mot pour mot, découpé en parties
@@ -306,6 +307,7 @@ def do_video_voice(job):
             try:
                 meta = llm.describe_long_text(inf, sections)
                 titles = list(meta.get("section_titles") or [])
+                brolls = list(meta.get("broll") or [])
             except Exception as e:
                 log(f"Description automatique impossible ({e}) : vidéo sans chapitres.")
         else:
@@ -313,6 +315,7 @@ def do_video_voice(job):
             meta = llm.write_long_script(inf, post["topic"], params.get("minutes"), params.get("extra", ""))
             sections = [x["text"] for x in meta["sections"]]
             titles = [x.get("title", "") for x in meta["sections"]]
+            brolls = [x.get("broll") or [] for x in meta["sections"]]
         scene = meta.get("scene", scene)
         script = "\n\n".join(sections)
     else:
@@ -350,13 +353,159 @@ def do_video_voice(job):
                        sections=sections)
     dur = video.duration(audio)
     log(f"Voix de la vidéo #{post['id']} : {dur:.0f} s d'audio en {time.time() - t0:.0f} s")
-    timing = {"sections": sections or [script], "starts": starts, "titles": titles}
+    timing = {"sections": sections or [script], "starts": starts, "titles": titles, "broll": brolls}
     post = db.q1("SELECT * FROM posts WHERE id=?", (post["id"],))
     db.update_post(post["id"], audio=rel(audio), status="animation en file",
                    chapters=json.dumps(timing, ensure_ascii=False),
                    description=compose_description(post, timing, dur, fmt))
     add("video_anim", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 1,
         params={**params, "scene": scene})
+
+
+def _engine():
+    """« rapide » (LatentSync : seule la bouche est recalculée) ou « complet » (LTX recalcule toute l'image)."""
+    if config.get("talk_engine") != "rapide":
+        return "complet"
+    if lipsync.ready():
+        return "rapide"
+    if config.get("lipsync_auto") and not lipsync.STATE["running"] and not lipsync.STATE["error"]:
+        log("Mode rapide demandé : installation de LatentSync en arrière-plan ; en attendant, mode complet (LTX).")
+        lipsync.start_install(log)
+    return "complet"
+
+
+def _plan(segs, fmt, timing, post, inf):
+    """Liste des tranches : « face » (l'influenceur parle) ou « broll » (plan d'illustration, voix continue)."""
+    ratio = config.get("broll_ratio") / 100 if (fmt == "long" or config.get("broll_shorts")) else 0
+    starts = (timing.get("starts") or [0.0]) if timing else [0.0]
+    titles = (timing.get("titles") or []) if timing else []
+    brolls = (timing.get("broll") or []) if timing else []
+    plan, t, n, used = [], 0.0, len(segs), {}
+    for i, (seg, secs) in enumerate(segs):
+        kind = "face"
+        if ratio > 0 and 0 < i < n - 1 and secs >= 2.5 and int(i * ratio) > int((i - 1) * ratio):
+            kind = "broll"
+        item = {"seg": seg, "secs": round(secs, 3), "start": round(t, 3), "kind": kind}
+        if kind == "broll":
+            mid = t + secs / 2
+            sec = max([k for k, st in enumerate(starts) if st <= mid] or [0])
+            options = brolls[sec] if sec < len(brolls) and brolls[sec] else []
+            k = used.get(sec, 0)
+            used[sec] = k + 1
+            title = titles[sec] if sec < len(titles) and titles[sec] else (post.get("topic") or "")
+            item["prompt"] = options[k % len(options)] if options else \
+                f"{title}, illustration of the topic for a {inf['niche']} YouTube video"
+        plan.append(item)
+        t += secs
+    return plan
+
+
+def _broll_images(plan, work, fmt, jid):
+    """Images d'illustration (Z-Image), créées une fois ; réutilisées en cas de reprise."""
+    todo = [(i, it) for i, it in enumerate(plan) if it["kind"] == "broll"
+            and not os.path.exists(os.path.join(work, f"broll_{i:02d}.png"))]
+    if not todo:
+        return
+    before_comfy()
+    wf0 = comfy.load_workflow(config.get("workflow_portrait"))
+    w, h = (config.get("wide_width"), config.get("wide_height")) if fmt == "long" else \
+        (config.get("portrait_width"), config.get("portrait_height"))
+    for n, (i, it) in enumerate(todo, 1):
+        _check_cancel(jid)
+        set_progress(jid, f"Plans d'illustration {n}/{len(todo)} (Z-Image)…")
+        wf = comfy.patch(wf0, {"prompt": it["prompt"] + ", photorealistic editorial photo, cinematic natural light, "
+                                                        "high detail, no text, no watermark, no logo",
+                               "negative": "text, watermark, logo, deformed, blurry, cartoon",
+                               "seed": random.randint(1, 2**31 - 1), "width": w, "height": h,
+                               "prefix": f"influencer_studio/broll_{n:02d}"})
+        item = comfy.pick(comfy.run(wf, lambda m: None), comfy.IMAGE_EXT)
+        if item:
+            comfy.download(item, os.path.join(work, f"broll_{i:02d}.png"))
+
+
+def _broll_clip(plan, i, work, fmt):
+    out = os.path.join(work, f"clip_{i + 1:02d}.mp4")
+    if not os.path.exists(out):
+        img = os.path.join(work, f"broll_{i:02d}.png")
+        video.still_clip(img, plan[i]["secs"], out, fmt, i)
+    return out
+
+
+def _base_clip(inf, fmt, portrait, jid, tw, th):
+    """Clip de base de l'influenceur (mode rapide) : ~10 s de mouvements naturels, bouche fermée, créé une fois
+    par format avec LTX à partir du portrait, puis joué en aller-retour. LatentSync n'anime ensuite que la bouche."""
+    key = "base_clip_wide" if fmt == "long" else "base_clip"
+    if inf.get(key) and os.path.exists(absmedia(inf[key])):
+        return absmedia(inf[key])
+    d = config.influencer_dir(inf["id"])
+    secs = float(config.get("base_seconds"))
+    sil = video.silence(secs, os.path.join(d, "silence_base.wav"))
+    before_comfy()
+    wf0 = comfy.load_workflow(config.get("workflow_talk"))
+    set_progress(jid, "Clip de base de l'influenceur (une seule fois, LTX)…")
+    wf = comfy.patch(wf0, {"image": comfy.upload(portrait), "audio": comfy.upload(sil), "prompt": config.get("base_prompt"),
+                           "width": tw, "height": th, "seed": random.randint(1, 2**31 - 1), "fps": config.get("talk_fps"),
+                           "frames": comfy.frames_for(secs, config.get("talk_fps"), config.get("talk_frame_rule")),
+                           "seconds": comfy.seconds_for(secs), "prefix": f"influencer_studio/base_{inf['id']:03d}"})
+    wd = gpu.Watchdog(f"{tw}x{th}", secs, comfy.LOG_PATH,
+                      lambda m: set_progress(jid, "Clip de base : " + m)) if config.get("watch_enabled") else None
+    item = comfy.pick(comfy.run(wf, lambda m: set_progress(jid, "Clip de base : " + m), watchdog=wd), comfy.VIDEO_EXT)
+    if not item:
+        raise RuntimeError("Le clip de base n'a pas été produit.")
+    raw = comfy.download(item, os.path.join(d, f"base_{fmt}_{int(time.time())}" + os.path.splitext(item["filename"])[1]))
+    pp = video.pingpong(raw, os.path.splitext(raw)[0] + "_boucle.mp4")
+    db.update_influencer(inf["id"], **{key: rel(pp)})
+    log(f"Clip de base créé pour {inf['name']} ({fmt}).")
+    return pp
+
+
+def do_video_lipsync(job):
+    """Mode rapide, dernière étape : LatentSync cale la bouche du clip de base sur chaque tranche de voix,
+    puis montage. Les tranches déjà faites sont gardées (reprise)."""
+    post = db.q1("SELECT * FROM posts WHERE id=?", (job["post_id"],))
+    inf = db.q1("SELECT * FROM influencers WHERE id=?", (post["influencer_id"],))
+    jid = job["id"]
+    work = os.path.join(config.influencer_dir(inf["id"]), f"post_{post['id']:04d}")
+    fmt = post.get("format") or "short"
+    timing = post.get("chapters") if isinstance(post.get("chapters"), dict) else {}
+    with open(os.path.join(work, "plan.json"), "r", encoding="utf-8") as f:
+        plan = json.load(f)
+    db.update_post(post["id"], status="lèvres")
+    base = absmedia(inf["base_clip_wide" if fmt == "long" else "base_clip"])
+    loop_len = video.duration(base)
+    faces = [i for i, it in enumerate(plan) if it["kind"] == "face"]
+    t0 = time.time()
+    clips = []
+    for i, it in enumerate(plan):
+        _check_cancel(jid)
+        if it["kind"] == "broll":
+            clips.append(_broll_clip(plan, i, work, fmt))
+            continue
+        out = os.path.join(work, f"clip_{i + 1:02d}.mp4")
+        if not (os.path.exists(out) and os.path.getsize(out) > 10000):
+            k = faces.index(i) + 1
+            set_progress(jid, f"Synchronisation des lèvres {k}/{len(faces)} (LatentSync)…")
+            drive = video.loop_cut(base, it["start"] % loop_len, it["secs"] + 0.2,
+                                   os.path.join(work, f"drive_{i + 1:02d}.mp4"))
+            ts = time.time()
+            lipsync.sync(drive, it["seg"], out, log)
+            gpu.record("lipsync", it["secs"], time.time() - ts)
+            left = sum(gpu.expected("lipsync", plan[j]["secs"]) or 0 for j in faces[k:])
+            log(f"Vidéo #{post['id']} : lèvres {k}/{len(faces)} ({it['secs']:.0f} s) en {time.time() - ts:.0f} s"
+                + (f", reste ~{left / 60:.0f} min" if left else ""))
+        clips.append(out)
+    log(f"Vidéo #{post['id']} : {len(faces)} tranche(s) synchronisée(s) en {time.time() - t0:.0f} s "
+        f"(+ {len(plan) - len(faces)} plan(s) d'illustration)")
+    _finish(post, inf, work, fmt, timing, clips, [it["secs"] for it in plan], "prête", jid)
+
+
+def _finish(post, inf, work, fmt, timing, clips, durations, status, jid):
+    set_progress(jid, "Montage final (sous-titres, mention IA)…")
+    audio = absmedia(post["audio"])
+    out = os.path.join(work, f"{inf['handle']}_{post['id']:04d}{'_16x9' if fmt == 'long' else ''}.mp4")
+    video.assemble(clips, audio, timing.get("sections") or [post["script"]], timing.get("starts") or [0.0], out, fmt,
+                   durations)
+    db.update_post(post["id"], video=rel(out), srt=rel(os.path.splitext(out)[0] + ".srt"), status=status)
 
 
 def do_video_anim(job):
@@ -382,9 +531,18 @@ def do_video_anim(job):
     portrait = absmedia(inf[key])
     tw, th = (int(x) for x in config.get("talk_long_size" if fmt == "long" else "talk_short_size").lower().split("x"))
 
-    clips = []
+    clips, durs = [], []
     if mode == "talk":
-        segs = video.split_audio(audio, config.get("talk_max_seconds"), work)
+        engine = _engine()
+        seg_max = config.get("lipsync_segment_s") if engine == "rapide" else config.get("talk_max_seconds")
+        if fmt == "long" and config.get("broll_ratio") > 0:
+            seg_max = min(seg_max, 15)          # tranches courtes : rythme des plans d'illustration
+        segs = video.split_audio(audio, seg_max, work)
+        plan = _plan(segs, fmt, timing, post, inf)
+        with open(os.path.join(work, "plan.json"), "w", encoding="utf-8") as f:
+            json.dump(plan, f, ensure_ascii=False)
+        n_broll = sum(1 for it in plan if it["kind"] == "broll")
+        log(f"Vidéo #{post['id']} : mode {engine}, {len(plan)} tranche(s) dont {n_broll} plan(s) d'illustration.")
         before_comfy()
         wf0 = comfy.load_workflow(config.get("workflow_talk"))
         scene = params.get("scene", "")
@@ -393,7 +551,8 @@ def do_video_anim(job):
         # Reprise : les segments déjà animés pour la même voix et le même format sont réutilisés.
         manifest_path = os.path.join(work, "segments.json")
         manifest = {"audio_mtime": os.path.getmtime(audio), "size": f"{tw}x{th}", "portrait": inf[key],
-                    "segments": [round(x[1], 2) for x in segs]}
+                    "segments": [round(x[1], 2) for x in segs], "engine": engine,
+                    "kinds": [it["kind"] for it in plan]}
         try:
             with open(manifest_path, "r", encoding="utf-8") as f:
                 reuse = json.load(f) == manifest
@@ -401,72 +560,156 @@ def do_video_anim(job):
             reuse = False
         if not reuse:
             for old in os.listdir(work):
-                if old.startswith("clip_"):
+                if old.startswith(("clip_", "broll_", "drive_")):
                     os.remove(os.path.join(work, old))
             with open(manifest_path, "w", encoding="utf-8") as f:
                 json.dump(manifest, f)
-        img_name = None
+        _broll_images(plan, work, fmt, jid)
+        if engine == "rapide":
+            _base_clip(inf, fmt, portrait, jid, tw, th)
+            db.update_post(post["id"], status="lèvres en file")
+            add("video_lipsync", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 2, params=params)
+            return
+        state = {"img": None}
+        size_key = f"{tw}x{th}"
+
+        def render_once(seg, secs, label, tag, scale):
+            if state["img"] is None:
+                before_comfy()                       # redémarre ComfyUI s'il s'est arrêté
+                state["img"] = comfy.upload(portrait)
+            w2, h2 = (tw, th) if scale == 1 else (int(tw * scale) // 32 * 32, int(th * scale) // 32 * 32)
+            wf = comfy.patch(wf0, {"image": state["img"], "audio": comfy.upload(seg), "prompt": prompt,
+                                   "width": w2, "height": h2, "seed": random.randint(1, 2**31 - 1), "fps": fps,
+                                   "frames": comfy.frames_for(secs, fps, config.get("talk_frame_rule")),
+                                   "seconds": comfy.seconds_for(secs),
+                                   "prefix": f"influencer_studio/post_{post['id']:04d}_{tag}"})
+            wd = gpu.Watchdog(size_key, secs, comfy.LOG_PATH,
+                              lambda m: set_progress(jid, f"Animation {label} : {m}")) if config.get("watch_enabled") else None
+            ts = time.time()
+            files = comfy.run(wf, lambda m: set_progress(jid, f"Animation {label} : {m}"), watchdog=wd)
+            item = comfy.pick(files, comfy.VIDEO_EXT)
+            if not item:
+                raise RuntimeError("le workflow de parole n'a produit aucune vidéo")
+            dest = os.path.join(work, f"clip_{tag}" + os.path.splitext(item["filename"])[1])
+            comfy.download(item, dest)
+            took = time.time() - ts
+            if scale == 1:
+                gpu.record(size_key, secs, took)
+            log(f"Vidéo #{post['id']} : {label} ({secs:.0f} s) animé en {took:.0f} s" +
+                (f" (résolution réduite {w2}×{h2})" if scale != 1 else ""))
+            return dest
+
+        def render(seg, secs, label, tag, depth=0):
+            """Anime une tranche. Si la mémoire vidéo sature et que le calcul se bloque ou traîne :
+            1) on vide la mémoire et on réessaie ; 2) on coupe la tranche en deux ; 3) ComfyUI relancé
+            en mode --lowvram (gardé ensuite) ; 4) dernier recours : résolution réduite pour cette tranche."""
+            ladder = ["vider", "couper", "lowvram", "reduire"] if depth == 0 else ["lowvram", "reduire"]
+            scale, errors = 1, 0
+            while True:
+                _check_cancel(jid)
+                set_progress(jid, f"Animation {label} (ComfyUI)…")
+                try:
+                    return [(render_once(seg, secs, label, tag, scale), secs)]
+                except (InterruptedError, comfy.Unavailable):
+                    raise
+                except comfy.Saturated as e:
+                    log(f"{label} : {e}.")
+                    step = ladder.pop(0) if ladder else None
+                    while step == "couper" and secs < 6:
+                        step = ladder.pop(0) if ladder else None
+                    while step == "lowvram" and ("--lowvram" in (config.get("comfy_args") or "") or not comfy.owned()):
+                        step = ladder.pop(0) if ladder else None
+                    if step == "vider":
+                        log("→ mémoire vidée, nouvel essai.")
+                        comfy.free_memory()
+                        _wait_queue_empty()
+                    elif step == "couper":
+                        sub = os.path.join(work, f"split_{tag}")
+                        os.makedirs(sub, exist_ok=True)
+                        parts = video.split_audio(seg, secs / 2 + 0.6, sub)
+                        log(f"→ tranche coupée en {len(parts)} morceaux plus légers.")
+                        comfy.free_memory()
+                        _wait_queue_empty()
+                        out = []
+                        for k, (pseg, psecs) in enumerate(parts):
+                            out += render(pseg, psecs, f"{label}{chr(97 + k)}", f"{tag}{chr(97 + k)}", depth + 1)
+                        return out
+                    elif step == "lowvram":
+                        log("→ ComfyUI relancé en mode économe en mémoire vidéo (--lowvram), gardé pour la suite.")
+                        comfy.restart_with(((config.get("comfy_args") or "") + " --lowvram").strip(), log)
+                        state["img"] = None
+                    elif step == "reduire":
+                        scale = 0.75
+                        log("→ dernier recours : cette tranche est animée en résolution réduite (75 %).")
+                        comfy.free_memory()
+                        _wait_queue_empty()
+                    else:
+                        raise RuntimeError(f"{label} : mémoire vidéo saturée malgré toutes les solutions "
+                                           f"(vider, couper, --lowvram, résolution réduite). Baisse « Durée max d'un "
+                                           f"segment » ou la taille d'animation dans Réglages.")
+                except Exception as e:
+                    errors += 1
+                    dead = comfy.process_alive() is False or isinstance(e, comfy.Busy)
+                    log(f"{label}, tentative {errors} : {e}")
+                    if errors >= 3:
+                        raise
+                    if dead:
+                        comfy.stop()                         # vraiment planté ou bloqué : relancé à la tentative suivante
+                        state["img"] = None
+                    else:
+                        comfy.free_memory()                  # occupé ou à court de mémoire : on vide et on réessaie
+                        _wait_queue_empty()
+
         t0 = time.time()
         for i, (seg, secs) in enumerate(segs, 1):
             _check_cancel(jid)
-            done = [f for f in os.listdir(work) if f.startswith(f"clip_{i:02d}.") and os.path.getsize(os.path.join(work, f)) > 10000]
-            if done:
-                clips.append(os.path.join(work, done[0]))
+            tag = f"{i:02d}"
+            if plan[i - 1]["kind"] == "broll":
+                clips.append(_broll_clip(plan, i - 1, work, fmt))
+                durs.append(secs)
                 continue
-            last_err = None
-            for attempt in (1, 2, 3):
-                try:
-                    if img_name is None or attempt > 1:
-                        before_comfy()                       # redémarre ComfyUI s'il s'est arrêté
-                        img_name = comfy.upload(portrait)
-                    set_progress(jid, f"Animation labiale {i}/{len(segs)} (ComfyUI)" +
-                                 (f" — nouvelle tentative {attempt - 1}" if attempt > 1 else "") + "…")
-                    wf = comfy.patch(wf0, {"image": img_name, "audio": comfy.upload(seg), "prompt": prompt,
-                                           "width": tw, "height": th,
-                                           "seed": random.randint(1, 2**31 - 1), "fps": fps,
-                                           "frames": comfy.frames_for(secs, fps, config.get("talk_frame_rule")),
-                                           "seconds": comfy.seconds_for(secs),
-                                           "prefix": f"influencer_studio/post_{post['id']:04d}_{i:02d}"})
-                    ts = time.time()
-                    files = comfy.run(wf, lambda m, i=i: set_progress(jid, f"Animation {i}/{len(segs)} : {m}"))
-                    item = comfy.pick(files, comfy.VIDEO_EXT)
-                    if not item:
-                        raise RuntimeError("le workflow de parole n'a produit aucune vidéo")
-                    dest = os.path.join(work, f"clip_{i:02d}" + os.path.splitext(item["filename"])[1])
-                    clips.append(comfy.download(item, dest))
-                    log(f"Vidéo #{post['id']} : segment {i}/{len(segs)} ({secs:.0f} s) animé en {time.time() - ts:.0f} s")
-                    last_err = None
-                    break
-                except (InterruptedError, comfy.Unavailable):
-                    raise
-                except Exception as e:
-                    last_err = e
-                    dead = comfy.process_alive() is False or isinstance(e, comfy.Busy)
-                    log(f"Segment {i}/{len(segs)}, tentative {attempt} : {e}")
-                    if dead:
-                        comfy.stop()                         # vraiment planté ou bloqué : relancé à la tentative suivante
-                    else:
-                        comfy.free_memory()                  # occupé ou à court de mémoire : on vide et on réessaie
-                        t_wait = time.time()
-                        while not comfy.queue_empty() and time.time() - t_wait < 300:
-                            time.sleep(3)
-                        time.sleep(5)
-            if last_err is not None:
+            whole = [f for f in os.listdir(work) if f.startswith(f"clip_{tag}.") and f.lower().endswith(comfy.VIDEO_EXT)
+                     and os.path.getsize(os.path.join(work, f)) > 10000]
+            parts_file = os.path.join(work, f"clip_{tag}.parts")
+            if whole:
+                clips.append(os.path.join(work, whole[0]))
+                durs.append(secs)
+                continue
+            if os.path.exists(parts_file):
+                with open(parts_file, "r", encoding="utf-8") as f:
+                    parts = [(os.path.join(work, x), d) for x, d in json.load(f)]
+                if all(os.path.exists(x) for x, _ in parts):
+                    clips.extend(x for x, _ in parts)
+                    durs.extend(d for _, d in parts)
+                    continue
+            exp = gpu.expected(size_key, secs)
+            label = f"segment {i}/{len(segs)}"
+            try:
+                got = render(seg, secs, label, tag)
+            except (InterruptedError, comfy.Unavailable):
+                raise
+            except Exception as e:
                 raise RuntimeError(
-                    f"Animation du segment {i}/{len(segs)} impossible après 3 tentatives : {last_err}"
+                    f"Animation du {label} impossible : {e}"
                     + ("" if comfy.process_alive() is not False else
                        "\nComfyUI s'est arrêté. Fin de data/comfyui.log :\n" + comfy._tail(comfy.LOG_PATH))
-                    + f"\n{i - 1} segment(s) déjà animé(s) sont conservés : « Relancer les tâches en erreur » repartira du segment {i}.")
+                    + f"\n{i - 1} segment(s) déjà animé(s) sont conservés : « Reprendre » repartira du segment {i}.")
+            if len(got) > 1:
+                with open(parts_file, "w", encoding="utf-8") as f:
+                    json.dump([[os.path.basename(x), d] for x, d in got], f)
+            clips.extend(x for x, _ in got)
+            durs.extend(d for _, d in got)
+            if exp:
+                left = sum(gpu.expected(size_key, s2) or 0 for _, s2 in segs[i:])
+                if left:
+                    log(f"Vidéo #{post['id']} : reste environ {left / 60:.0f} min d'animation.")
         log(f"Animation de la vidéo #{post['id']} : {len(segs)} segment(s) en {time.time() - t0:.0f} s")
     else:
         set_progress(jid, "Aperçu sans animation labiale…")
         clips.append(video.preview_clip(portrait, video.duration(audio) + 0.2, os.path.join(work, "apercu.mp4"), fmt))
+        durs = None
 
-    set_progress(jid, "Montage final (sous-titres, mention IA)…")
-    out = os.path.join(work, f"{inf['handle']}_{post['id']:04d}{'_16x9' if fmt == 'long' else ''}.mp4")
-    video.assemble(clips, audio, timing.get("sections") or [post["script"]], timing.get("starts") or [0.0], out, fmt)
-    db.update_post(post["id"], video=rel(out), srt=rel(os.path.splitext(out)[0] + ".srt"),
-                   status="prête" if mode == "talk" else "aperçu")
+    _finish(post, inf, work, fmt, timing, clips, durs, "prête" if mode == "talk" else "aperçu", jid)
 
 
 def _clock(t):
@@ -533,14 +776,29 @@ def resume_post(post_id):
     p_ = db.q1("SELECT * FROM posts WHERE id=?", (post_id,))
     if not p_:
         return None
-    db.x("UPDATE jobs SET status='cancelled' WHERE post_id=? AND status IN ('queued','error')", (post_id,))
+    active = db.q1("SELECT id FROM jobs WHERE post_id=? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1",
+                   (post_id,))
+    if active:
+        return active["id"]          # déjà en cours ou en file : pas de doublon
+    db.x("UPDATE jobs SET status='cancelled' WHERE post_id=? AND status='error'", (post_id,))
     last = db.q1("SELECT params FROM jobs WHERE post_id=? ORDER BY id DESC LIMIT 1", (post_id,))
     params = (last or {}).get("params") or {}
     has_audio = bool(p_.get("audio") and os.path.exists(absmedia(p_["audio"])) and p_.get("chapters") is not None)
     kind = "video_anim" if has_audio else "video_voice"
+    if has_audio and p_.get("status") in ("lèvres en file", "lèvres", "erreur", "interrompue"):
+        last_kind = db.q1("SELECT kind FROM jobs WHERE post_id=? ORDER BY id DESC LIMIT 1", (post_id,))
+        if last_kind and last_kind["kind"] == "video_lipsync":
+            kind = "video_lipsync"
     db.update_post(post_id, status="animation en file" if has_audio else "en file")
     return add(kind, influencer_id=p_["influencer_id"], post_id=post_id, params=params,
                priority=PRIO_VIDEO - 1 if has_audio else PRIO_VIDEO)
+
+
+def _wait_queue_empty(limit=300):
+    t_wait = time.time()
+    while not comfy.queue_empty() and time.time() - t_wait < limit:
+        time.sleep(3)
+    time.sleep(5)
 
 
 def _check_cancel(jid):
@@ -549,11 +807,13 @@ def _check_cancel(jid):
 
 
 HANDLERS = {"portrait": do_portrait, "voices": do_voices, "voice_clone": do_voice_clone,
+            "video_lipsync": do_video_lipsync,
             "video": do_video_voice,          # ancien nom (file créée par une version précédente)
             "video_voice": do_video_voice, "video_anim": do_video_anim}
 
 # Moteur occupé par chaque type de tâche : la file enchaîne de préférence les tâches du moteur déjà chargé.
 RESOURCE = {"portrait": "comfy", "video_anim": "comfy", "voices": "tts", "voice_clone": "tts",
+            "video_lipsync": "lipsync",
             "video_voice": "tts", "video": "tts"}
 _last_resource = [None]
 
@@ -569,7 +829,7 @@ def worker():
             cond += " AND id NOT IN (" + ",".join(str(int(j)) for j in skip) + ")"
         if now < _comfy_wait_until:
             # ComfyUI absent : on avance les tâches qui n'en ont pas besoin (voix…)
-            cond += " AND kind IN ('voices','voice_clone','video_voice','video')"
+            cond += " AND kind IN ('voices','voice_clone','video_voice','video','video_lipsync')"
         same = [k for k, r in RESOURCE.items() if r == _last_resource[0]]
         affinity = ("CASE WHEN kind IN (" + ",".join(f"'{k}'" for k in same) + ") THEN 0 ELSE 1 END, ") if same else ""
         job = db.q1(f"SELECT * FROM jobs WHERE {cond} ORDER BY priority DESC, {affinity}id LIMIT 1")

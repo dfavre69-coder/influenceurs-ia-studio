@@ -79,7 +79,8 @@ def init():
                             ("posts", "chapters", "TEXT"), ("posts", "srt", "TEXT"),
                             ("influencers", "portrait_wide", "TEXT"), ("influencers", "voice_score", "REAL"),
                             ("influencers", "voice_info", "TEXT"), ("influencers", "voice_source", "TEXT"),
-                            ("influencers", "voice_consent", "TEXT"), ("influencers", "voice_test", "TEXT")):
+                            ("influencers", "voice_consent", "TEXT"), ("influencers", "voice_test", "TEXT"),
+                            ("influencers", "base_clip", "TEXT"), ("influencers", "base_clip_wide", "TEXT")):
         cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()]
         if col not in cols:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")

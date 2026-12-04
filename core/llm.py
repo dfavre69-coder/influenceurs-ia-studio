@@ -195,7 +195,8 @@ Réponds UNIQUEMENT en JSON :
 {{"title": "titre YouTube accrocheur (moins de 70 caractères)",
   "description": "description YouTube de 2 à 4 phrases",
   "hashtags": ["#..."],
-  "sections": [{{"title": "titre court du chapitre", "text": "texte parlé de la partie"}}],
+  "sections": [{{"title": "titre court du chapitre", "text": "texte parlé de la partie",
+                "broll": ["2 ou 3 descriptions EN ANGLAIS d'images d'illustration de cette partie (objets, lieux, scènes ; pas de texte à l'image, pas le visage de l'influenceur)"]}}],
   "scene": "description EN ANGLAIS en une phrase de l'attitude pendant la vidéo"}}"""
     data = _ask(prompt)
     secs = [s for s in data.get("sections", []) if isinstance(s, dict) and s.get("text")]
@@ -235,6 +236,7 @@ découpé en {len(sections)} parties (début de chaque partie) :
 Réponds UNIQUEMENT en JSON :
 {{"title": "titre YouTube accrocheur (moins de 70 caractères)", "description": "description de 2 à 4 phrases",
   "hashtags": ["#..."], "section_titles": ["titre court de chaque partie, dans l'ordre ({len(sections)} titres)"],
+  "broll": [["pour chaque partie, 2 ou 3 descriptions EN ANGLAIS d'images d'illustration (pas de texte à l'image)"]],
   "scene": "description EN ANGLAIS en une phrase de l'attitude pendant la vidéo"}}""")
     data["hashtags"] = _tags(data.get("hashtags"))
     return data

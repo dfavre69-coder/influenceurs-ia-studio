@@ -16,12 +16,33 @@ DEFAULTS = {
     "comfy_dir": "",              # dossier ComfyUI (contenant main.py) pour démarrage auto
     "comfy_python": "",           # python de ComfyUI (vide = auto : python_embeded ou venv)
     "comfy_autostart": True,
+    "comfy_args": "",             # options de lancement de ComfyUI (ex. --lowvram, ajouté tout seul si besoin)
+    # surveillance des tranches d'animation (mémoire vidéo saturée + calcul bloqué ou très lent)
+    "watch_enabled": True,
+    "watch_grace_s": 240,         # temps laissé au chargement du modèle avant de surveiller
+    "watch_stall_s": 600,         # aucun pas de calcul depuis… -> bloqué
+    "watch_slow_factor": 2.5,     # … ou plus de X fois le temps habituel
+    "watch_hold_s": 90,           # la situation doit durer au moins…
     "workflow_portrait": "portrait_zimage.json",
     "workflow_talk": "parler.json",
     "labial_auto": True,          # installe tout seul le workflow LTX-2.3 + ses modèles au démarrage
     "talk_fps": 24,
     "talk_frame_rule": "ltx",     # ltx = 8k+1 images ; wan = 4k+1 ; none
     "talk_max_seconds": 20,       # au-delà, l'audio est découpé en segments
+    # --- Mode rapide (LatentSync : seule la bouche est recalculée) ---
+    "talk_engine": "rapide",      # rapide (LatentSync) ou complet (LTX recalcule toute l'image)
+    "lipsync_auto": True,         # installe LatentSync tout seul si le mode rapide est choisi
+    "lipsync_installed": False,
+    "lipsync_version": "auto",    # auto = 1.6 si la carte a 18 Go ou plus, sinon 1.5
+    "lipsync_steps": 20,
+    "lipsync_segment_s": 30,
+    "base_seconds": 10,           # durée du clip de base (mouvements naturels, bouche fermée)
+    "base_prompt": ("A young content creator looks into the camera, calm and attentive, with natural subtle head "
+                    "movements, blinking, a slight friendly smile, mouth closed, photorealistic, static camera, "
+                    "smartphone vlog framing"),
+    # --- Plans d'illustration (vidéos longues) ---
+    "broll_ratio": 35,            # % de tranches remplacées par une illustration (0 = aucune)
+    "broll_shorts": False,        # aussi dans les Shorts
     "talk_prompt": ("A young content creator talks directly to the camera with natural, "
                     "expressive facial movements, subtle head motion, blinking, "
                     "realistic lip movements matching the speech, smartphone vlog style, "

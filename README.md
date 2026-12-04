@@ -19,7 +19,9 @@ Ensuite, un clic suffit pour produire :
 | Script dans le style du personnage | **Claude via Claude Code** (ton abonnement, sans API) — Ollama en secours |
 | Voix (création puis clonage pour rester identique) | Qwen3-TTS — VoiceDesign + Base |
 | Portrait | ComfyUI — Z-Image Turbo |
-| Visage qui parle (synchronisation labiale) | ComfyUI — workflow « LTX-2.3 Image Audio to Video » ou InfiniteTalk |
+| Visage qui parle — **mode rapide** (par défaut) | Clip de base LTX-2.3 créé une fois par influenceur + **LatentSync** (ByteDance), qui ne recalcule que la bouche |
+| Visage qui parle — mode complet | ComfyUI — workflow « LTX-2.3 Image Audio to Video » ou InfiniteTalk, image entière recalculée |
+| Plans d'illustration (vidéos longues) | ComfyUI — Z-Image Turbo, idées d'images proposées par Claude |
 | Montage, sous-titres, mention IA | ffmpeg |
 
 Toutes les tâches GPU passent dans **une seule file d'attente**, organisée pour limiter les changements de moteur sur la carte graphique (voir « Performances »).
@@ -60,6 +62,21 @@ Autre possibilité : un workflow à toi (InfiniteTalk, par exemple), importé de
 Les audios longs sont découpés dans les silences (20 s par segment), puis les segments sont réassemblés.
 
 ## Performances
+
+**Mode rapide (LatentSync).** Au lieu de faire recalculer toute l'image par LTX-2.3 à chaque tranche, l'appli crée **une seule fois par influenceur** un clip de base (~10 s de mouvements naturels, bouche fermée, joué en aller-retour) ; **LatentSync** ne recalcule ensuite que la zone de la bouche pour la caler sur la voix. LatentSync 1.6 (512 px, lèvres et dents nettes) est utilisé si la carte a au moins 18 Go de VRAM, sinon 1.5 (8 Go) ; repli automatique sur 1.5 si la mémoire manque. Il s'installe tout seul dans son propre environnement (`data/engines`, Python 3.10 à 3.12 requis — `winget install Python.Python.3.10` s'il manque) ; en attendant, les vidéos utilisent le mode complet. Le clip de base est visible dans la fiche de l'influenceur (bouton « Refaire le clip de base »).
+
+**Plans d'illustration (vidéos longues).** Environ 35 % des tranches (réglable) deviennent des illustrations générées par Z-Image, avec un lent zoom, pendant que la voix continue : moins de calcul d'animation et un montage plus vivant. Claude propose 2 ou 3 idées d'images par partie.
+
+**SageAttention.** Réglages › Accélérations › « Installer SageAttention dans ComfyUI » : calcul d'attention plus rapide pour LTX et Z-Image. Si ComfyUI ne démarre plus avec cette option, elle est retirée automatiquement.
+
+**Pas de dérive lèvres/voix.** Chaque morceau de vidéo est recalé à la durée exacte de sa tranche de voix au montage (les tranches LTX sont arrondies à un nombre d'images imposé, ce qui créait un décalage croissant sur les vidéos longues).
+
+**Surveillance de la mémoire vidéo.** Quand la VRAM est pleine, Windows déborde en silence vers la mémoire vive : le calcul devient 5 à 20 fois plus lent au lieu de planter. Pendant chaque tranche d'animation, l'appli relève toutes les 15 s la mémoire vidéo et la charge (`nvidia-smi`), le débordement vers la mémoire partagée (compteur Windows) et l'avancement réel de ComfyUI (pas en cours, secondes par pas). Elle apprend aussi le temps de calcul habituel par seconde de vidéo, ce qui donne un temps restant. Si la mémoire est saturée **et** que le calcul est bloqué ou anormalement lent pendant plus d'1 min 30, elle réagit par étapes :
+
+1. vider la mémoire et réessayer ;
+2. couper la tranche en deux morceaux plus légers ;
+3. relancer ComfyUI en mode `--lowvram` (gardé ensuite, visible dans Réglages) ;
+4. dernier recours : animer cette tranche en résolution réduite (75 %).
 
 - **Scripts écrits par Claude** (`claude -p`, abonnement Claude) : la carte graphique n'est plus sollicitée pour le texte. Ollama ne sert qu'en secours. Réglable dans Réglages › Texte des vidéos.
 - **Qwen3-TTS reste chargé** tant que les tâches de voix s'enchaînent : les 60 voix du premier démarrage n'entraînent qu'un seul chargement du modèle.

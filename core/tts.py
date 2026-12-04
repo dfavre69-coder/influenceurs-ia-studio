@@ -77,6 +77,8 @@ def _ensure(log):
     if is_loaded():
         return _proc
     kill_leftover(log)
+    from . import lipsync                 # une seule IA à la fois sur la carte graphique
+    lipsync.kill(log)
     comfy.release_for_tts(log)   # ComfyUI garde ~24 Go en RAM : on les rend avant de charger Qwen3-TTS
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0

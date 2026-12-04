@@ -12,7 +12,7 @@ const api = async (url, opt = {}) => {
 };
 const copyText = async (t) => { try { await navigator.clipboard.writeText(t); toast("Description copiée"); } catch (e) { prompt("Copie ce texte :", t); } };
 const toast = (m, ms = 2600) => { const t = $("#toast"); t.textContent = m; t.classList.remove("hidden"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), ms); };
-const KIND = {portrait: "Portrait", voices: "Voix", voice_clone: "Clonage de voix", video: "Vidéo", video_voice: "Vidéo · voix", video_anim: "Vidéo · animation"};
+const KIND = {portrait: "Portrait", voices: "Voix", voice_clone: "Clonage de voix", video_lipsync: "Vidéo · lèvres", video: "Vidéo", video_voice: "Vidéo · voix", video_anim: "Vidéo · animation"};
 const STATUS = {queued: "en file", running: "en cours", done: "terminé", error: "erreur", cancelled: "annulé"};
 
 let state = {view: "grid", gender: "", q: "", openId: null, status: {}};
@@ -60,6 +60,21 @@ async function refreshLabial() {
     } else b.classList.add("hidden");
   } catch (e) {}
 }
+async function refreshLipsync() {
+  try {
+    const l = await api("/api/lipsync/status");
+    const b = $("#lipsyncBanner");
+    if (l.engine === "rapide" && (l.running || l.error)) {
+      b.innerHTML = `<b>Mode rapide (LatentSync ${esc(l.version || "")})</b> — ${esc(l.error ? "Erreur : " + l.error.slice(0, 400) : l.step)}
+        ${!l.running ? `<div class="row"><button class="ghost" onclick="installLipsync()">Réessayer</button></div>` : ""}
+        <div class="muted" style="font-size:12px">En attendant, les vidéos utilisent le mode complet (LTX).</div>`;
+      b.classList.remove("hidden");
+    } else b.classList.add("hidden");
+  } catch (e) {}
+}
+async function installLipsync() { await api("/api/lipsync/install", {method: "POST", body: {}}); toast("Installation de LatentSync lancée"); refreshLipsync(); }
+async function installSage() { await api("/api/sage/install", {method: "POST", body: {}}); toast("Installation de SageAttention lancée"); }
+
 async function installLabial() { await api("/api/labial/install", {method: "POST", body: {}}); toast("Installation de l'animation labiale lancée"); refreshLabial(); }
 
 // ------------------------------------------------------------ grille
@@ -115,6 +130,12 @@ async function openProfile(id) {
           ${i.portrait_wide_url ? `<div class="wide" style="background-image:url('${i.portrait_wide_url}?${t}')"></div>` : `<div class="muted" style="font-size:13px">Créé automatiquement à la première vidéo longue.</div>`}
           <div class="row"><button class="ghost" id="pWide">${i.portrait_wide_url ? "↻ Nouveau portrait 16:9" : "Créer le portrait 16:9"}</button>
             <button class="ghost" id="pLong">🎬 Vidéo longue 16:9</button></div>
+        </div>
+        <div class="box"><h3>🎞 Clip de base (mode rapide)</h3>
+          ${i.base_clip_url || i.base_clip_wide_url ? `<div class="row">${i.base_clip_url ? `<video src="${i.base_clip_url}" muted loop autoplay playsinline style="width:45%;border-radius:10px"></video>` : ""}
+            ${i.base_clip_wide_url ? `<video src="${i.base_clip_wide_url}" muted loop autoplay playsinline style="width:100%;border-radius:10px"></video>` : ""}</div>`
+            : `<div class="muted" style="font-size:13px">Créé automatiquement à la première vidéo en mode rapide : quelques secondes de mouvements naturels, bouche fermée. LatentSync n'anime ensuite que les lèvres.</div>`}
+          <div class="row"><button class="ghost" id="bReset">↻ Refaire le clip de base</button></div>
         </div>
         <div class="box"><h3>🎙 Voix</h3>
           ${i.voice_url ? `<audio controls src="${i.voice_url}?${t}"></audio>` : `<div class="muted">Voix en cours de création…</div>`}
@@ -195,6 +216,7 @@ async function openProfile(id) {
     persona: {personality: $("#fPerso").value, speech_style: $("#fSpeech").value, catchphrase: $("#fCatch").value}}});
   $("#fSave").onclick = async () => { await save(); toast("Enregistré"); };
   $("#pFav").onclick = async () => { await api("/api/influencers/" + id, {method: "POST", body: {favorite: i.favorite ? 0 : 1}}); openProfile(id); };
+  $("#bReset").onclick = async () => { await api(`/api/influencers/${id}/reset_base`, {method: "POST", body: {}}); toast("Le clip de base sera refait à la prochaine vidéo"); openProfile(id); };
   $("#pWide").onclick = async () => { await save(); await api(`/api/influencers/${id}/portrait`, {method: "POST", body: {new_seed: false, wide: true}}); toast("Portrait 16:9 en file"); };
   $("#pLong").onclick = () => { closeProfile(); state.longInf = id; show("long"); };
   $("#pNew").onclick = async () => { await save(); await api(`/api/influencers/${id}/portrait`, {method: "POST", body: {new_seed: true}}); toast("Nouveau portrait en file"); };
@@ -346,9 +368,20 @@ const FIELDS = [
     ["comfy_url", "Adresse de ComfyUI"], ["comfy_dir", "Dossier ComfyUI (contient main.py) — pour le démarrage automatique"],
     ["comfy_python", "Python de ComfyUI (vide = détection auto)"], ["comfy_autostart", "Démarrer ComfyUI automatiquement", "bool"],
     ["portrait_width", "Largeur portrait", "int"], ["portrait_height", "Hauteur portrait", "int"]]],
+  ["Vitesse de l'animation", [
+    ["talk_engine", "Moteur : rapide = LatentSync ne recalcule que la bouche (5 à 10× plus rapide) ; complet = LTX recalcule toute l'image", "sel:rapide|complet"],
+    ["lipsync_version", "Version de LatentSync (auto = 1.6 si 18 Go de VRAM ou plus, sinon 1.5)", "sel:auto|1.6|1.5"],
+    ["lipsync_steps", "Pas de calcul LatentSync (20 conseillé ; moins = plus rapide)", "int"],
+    ["base_seconds", "Durée du clip de base de chaque influenceur (s)", "int"],
+    ["broll_ratio", "Plans d'illustration dans les vidéos longues (% des tranches, 0 = aucun)", "int"],
+    ["broll_shorts", "Plans d'illustration aussi dans les Shorts", "bool"]]],
   ["Animation labiale", [
     ["talk_prompt", "Prompt d'animation", "text"], ["talk_fps", "Images/seconde du workflow", "int"],
-    ["talk_frame_rule", "Règle du nombre d'images", "sel:ltx|wan|none"], ["talk_max_seconds", "Durée max d'un segment (s)", "int"]]],
+    ["talk_frame_rule", "Règle du nombre d'images", "sel:ltx|wan|none"], ["talk_max_seconds", "Durée max d'un segment (s)", "int"],
+    ["watch_enabled", "Surveiller la mémoire vidéo pendant l'animation (vider, couper, --lowvram, résolution réduite si saturée)", "bool"],
+    ["comfy_args", "Options de lancement de ComfyUI (--lowvram est ajouté tout seul si nécessaire)"],
+    ["watch_grace_s", "Temps laissé au chargement du modèle avant de surveiller (s)", "int"],
+    ["watch_stall_s", "Calcul considéré bloqué après (s sans avancer)", "int"]]],
   ["Voix (Qwen3-TTS)", [
     ["tts_python", "python.exe de l'environnement qwen_env"], ["tts_model_design", "Modèle VoiceDesign"],
     ["tts_model_base", "Modèle de clonage (Base)"], ["tts_language", "Langue"],
@@ -388,6 +421,12 @@ async function loadSettings() {
     <div class="row"><button type="button" class="btn" id="labialAuto">Installer maintenant l'animation labiale (LTX-2.3)</button></div>
     <div class="muted" style="font-size:13px">Récupère le workflow officiel « LTX-2.3 : Image Audio to Video », le règle en vertical, le convertit et télécharge ses modèles (≈ 40 Go, reprise possible). Au démarrage, elle se lance toute seule une fois les portraits et les voix terminés, pour ne pas ralentir la synthèse vocale.</div>
     <label class="check"><input type="checkbox" name="labial_auto" ${s.labial_auto ? "checked" : ""}> Installation automatique au démarrage</label></div>
+    <div class="box"><h3>Accélérations</h3>
+      <div id="accelInfo" class="muted" style="font-size:13px"></div>
+      <div class="row"><button type="button" class="ghost" onclick="installLipsync()">Installer LatentSync maintenant (mode rapide)</button>
+        <button type="button" class="ghost" onclick="installSage()">Installer SageAttention dans ComfyUI</button></div>
+      <div class="muted" style="font-size:12px">LatentSync s'installe dans son propre environnement (data\\engines, ~8 Go avec le modèle).
+        SageAttention accélère ComfyUI ; s'il empêche ComfyUI de démarrer, il est retiré automatiquement.</div></div>
     <div class="box"><h3>Lots</h3>
       <div class="row"><button type="button" class="ghost" id="allPortraits">Générer les portraits manquants</button>
       <button type="button" class="ghost" id="allVoices">Créer les voix manquantes</button>
@@ -415,14 +454,18 @@ async function loadSettings() {
   $("#wfReset").onclick = async () => { await api("/api/workflows/reset_portrait", {method: "POST", body: {}}); loadSettings(); };
   $("#allPortraits").onclick = async () => { const r = await api("/api/portraits/all", {method: "POST", body: {missing_only: true}}); toast(r.count + " portraits en file"); };
   $("#allVoices").onclick = async () => { await api("/api/voices/all", {method: "POST", body: {}}); toast("Voix manquantes en file"); };
+  Promise.all([api("/api/lipsync/status"), api("/api/sage/status")]).then(([l, g]) => {
+    $("#accelInfo").innerHTML = `LatentSync : ${l.ready ? "<span class='ok'>prêt</span> (version " + esc(l.version) + ")" : l.running ? esc(l.step) : "<span class='ko'>non installé</span>"}
+      — SageAttention : ${g.enabled ? "<span class='ok'>activé</span>" : g.running ? esc(g.step) : g.error ? "<span class='ko'>" + esc(g.error.slice(0, 200)) + "</span>" : "non installé"}`;
+  });
   $("#improveVoices").onclick = async () => { const r = await api("/api/voices/improve", {method: "POST", body: {}}); toast(r.count + " voix à améliorer mises en file"); };
   $("#allVoicesForce").onclick = async () => { if (confirm("Recréer les 60 voix ?")) { await api("/api/voices/all", {method: "POST", body: {force: true}}); toast("Toutes les voix en file"); } };
 }
 
 // ------------------------------------------------------------ boucle
-refreshStatus(); refreshLabial(); loadGrid();
+refreshStatus(); refreshLabial(); refreshLipsync(); loadGrid();
 setInterval(() => {
-  refreshStatus(); refreshLabial();
+  refreshStatus(); refreshLabial(); refreshLipsync();
   if (state.view === "jobs") loadJobs();
   if (state.view === "grid" && !state.openId) loadGrid();
   if (state.view === "long") loadLong();   // ne touche qu'à la liste : la saisie en cours n'est jamais effacée
