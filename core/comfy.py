@@ -128,6 +128,21 @@ def ensure_started(log=lambda m: None, wait=600):
         raise Unavailable("ComfyUI ne répond toujours pas après " + str(wait) + " s. Fin du journal :\n" + _tail(LOG_PATH))
 
 
+def stop():
+    """Arrête le ComfyUI lancé par l'appli (après un plantage), pour qu'il soit relancé proprement."""
+    global _proc
+    if _proc is not None and _proc.poll() is None:
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(_proc.pid)], capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                _proc.kill()
+        except Exception:
+            pass
+    _proc = None
+
+
 def status_line():
     """Dernière ligne utile du journal de ComfyUI (affichée pendant le démarrage)."""
     lines = [l.strip() for l in _tail(LOG_PATH, 6).splitlines() if l.strip()]

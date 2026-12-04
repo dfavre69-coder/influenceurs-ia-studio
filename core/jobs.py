@@ -296,26 +296,74 @@ def do_video_anim(job):
         segs = video.split_audio(audio, config.get("talk_max_seconds"), work)
         before_comfy()
         wf0 = comfy.load_workflow(config.get("workflow_talk"))
-        img_name = comfy.upload(portrait)
         scene = params.get("scene", "")
         prompt = config.get("talk_prompt") + (". " + scene if scene else "")
         fps = config.get("talk_fps")
+        # Reprise : les segments déjà animés pour la même voix et le même format sont réutilisés.
+        manifest_path = os.path.join(work, "segments.json")
+        manifest = {"audio_mtime": os.path.getmtime(audio), "size": f"{tw}x{th}", "portrait": inf[key],
+                    "segments": [round(x[1], 2) for x in segs]}
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                reuse = json.load(f) == manifest
+        except (OSError, ValueError):
+            reuse = False
+        if not reuse:
+            for old in os.listdir(work):
+                if old.startswith("clip_"):
+                    os.remove(os.path.join(work, old))
+            with open(manifest_path, "w", encoding="utf-8") as f:
+                json.dump(manifest, f)
+        img_name = None
         t0 = time.time()
         for i, (seg, secs) in enumerate(segs, 1):
             _check_cancel(jid)
-            set_progress(jid, f"Animation labiale {i}/{len(segs)} (ComfyUI)…")
-            wf = comfy.patch(wf0, {"image": img_name, "audio": comfy.upload(seg), "prompt": prompt,
-                                   "width": tw, "height": th,
-                                   "seed": random.randint(1, 2**31 - 1), "fps": fps,
-                                   "frames": comfy.frames_for(secs, fps, config.get("talk_frame_rule")),
-                                   "seconds": comfy.seconds_for(secs),
-                                   "prefix": f"influencer_studio/post_{post['id']:04d}_{i:02d}"})
-            files = comfy.run(wf, lambda m, i=i: set_progress(jid, f"Animation {i}/{len(segs)} : {m}"))
-            item = comfy.pick(files, comfy.VIDEO_EXT)
-            if not item:
-                raise RuntimeError("Le workflow de parole n'a produit aucune vidéo.")
-            dest = os.path.join(work, f"clip_{i:02d}" + os.path.splitext(item["filename"])[1])
-            clips.append(comfy.download(item, dest))
+            done = [f for f in os.listdir(work) if f.startswith(f"clip_{i:02d}.") and os.path.getsize(os.path.join(work, f)) > 10000]
+            if done:
+                clips.append(os.path.join(work, done[0]))
+                continue
+            last_err = None
+            for attempt in (1, 2, 3):
+                try:
+                    if img_name is None or attempt > 1:
+                        before_comfy()                       # redémarre ComfyUI s'il s'est arrêté
+                        img_name = comfy.upload(portrait)
+                    set_progress(jid, f"Animation labiale {i}/{len(segs)} (ComfyUI)" +
+                                 (f" — nouvelle tentative {attempt - 1}" if attempt > 1 else "") + "…")
+                    wf = comfy.patch(wf0, {"image": img_name, "audio": comfy.upload(seg), "prompt": prompt,
+                                           "width": tw, "height": th,
+                                           "seed": random.randint(1, 2**31 - 1), "fps": fps,
+                                           "frames": comfy.frames_for(secs, fps, config.get("talk_frame_rule")),
+                                           "seconds": comfy.seconds_for(secs),
+                                           "prefix": f"influencer_studio/post_{post['id']:04d}_{i:02d}"})
+                    ts = time.time()
+                    files = comfy.run(wf, lambda m, i=i: set_progress(jid, f"Animation {i}/{len(segs)} : {m}"))
+                    item = comfy.pick(files, comfy.VIDEO_EXT)
+                    if not item:
+                        raise RuntimeError("le workflow de parole n'a produit aucune vidéo")
+                    dest = os.path.join(work, f"clip_{i:02d}" + os.path.splitext(item["filename"])[1])
+                    clips.append(comfy.download(item, dest))
+                    log(f"Vidéo #{post['id']} : segment {i}/{len(segs)} ({secs:.0f} s) animé en {time.time() - ts:.0f} s")
+                    last_err = None
+                    break
+                except (InterruptedError, comfy.Unavailable):
+                    raise
+                except Exception as e:
+                    last_err = e
+                    alive = comfy.is_up(3)
+                    log(f"Segment {i}/{len(segs)}, tentative {attempt} : {e}" +
+                        ("" if alive else " — ComfyUI ne répond plus. Fin du journal :\n" + comfy._tail(comfy.LOG_PATH)))
+                    if alive:
+                        comfy.free_memory()                  # vide la VRAM/RAM avant de réessayer
+                        time.sleep(5)
+                    else:
+                        comfy.stop()                         # processus planté : relancé à la tentative suivante
+            if last_err is not None:
+                alive = comfy.is_up(3)
+                raise RuntimeError(
+                    f"Animation du segment {i}/{len(segs)} impossible après 3 tentatives : {last_err}"
+                    + ("" if alive else "\nComfyUI s'est arrêté. Fin de data/comfyui.log :\n" + comfy._tail(comfy.LOG_PATH))
+                    + f"\n{i - 1} segment(s) déjà animé(s) sont conservés : « Relancer les tâches en erreur » repartira du segment {i}.")
         log(f"Animation de la vidéo #{post['id']} : {len(segs)} segment(s) en {time.time() - t0:.0f} s")
     else:
         set_progress(jid, "Aperçu sans animation labiale…")
