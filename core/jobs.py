@@ -54,7 +54,10 @@ def set_progress(jid, text, status=None):
 
 def cancel(jid):
     _cancel.add(jid)
+    j = db.q1("SELECT * FROM jobs WHERE id=?", (jid,))
     db.x("UPDATE jobs SET status='cancelled', progress='Annulée' WHERE id=? AND status='queued'", (jid,))
+    if j and j.get("post_id") and j["status"] == "queued":
+        db.update_post(j["post_id"], status="interrompue")
 
 
 def retry_failed():
@@ -411,6 +414,47 @@ def compose_description(post, timing, total, fmt):
     return "\n\n".join(p_ for p_ in parts if p_.strip())
 
 
+def reconcile_posts():
+    """Remet d'aplomb les vidéos dont l'état ne correspond plus à la réalité :
+    fichier final présent mais non enregistré -> « prête » ; plus aucune tâche active -> « interrompue »."""
+    fixed = 0
+    for p_ in db.q("SELECT p.*, i.handle FROM posts p JOIN influencers i ON i.id=p.influencer_id WHERE p.video IS NULL"):
+        active = db.q1("SELECT COUNT(*) n FROM jobs WHERE post_id=? AND status IN ('queued','running')", (p_["id"],))["n"]
+        if active:
+            continue                     # en cours (le fichier final peut être en train de s'écrire)
+        work = os.path.join(config.MEDIA, f"inf_{p_['influencer_id']:03d}", f"post_{p_['id']:04d}")
+        finals = []
+        if os.path.isdir(work):
+            finals = [f for f in os.listdir(work) if f.endswith(".mp4") and f.startswith(p_["handle"] + "_")
+                      and os.path.getsize(os.path.join(work, f)) > 50000]
+        if finals:
+            out = os.path.join(work, sorted(finals)[-1])
+            srt = os.path.splitext(out)[0] + ".srt"
+            db.update_post(p_["id"], video=rel(out), srt=rel(srt) if os.path.exists(srt) else None, status="prête")
+            log(f"Vidéo #{p_['id']} retrouvée sur le disque et enregistrée.")
+            fixed += 1
+            continue
+        if p_["status"] not in ("erreur", "interrompue"):
+            db.update_post(p_["id"], status="interrompue")
+            fixed += 1
+    return fixed
+
+
+def resume_post(post_id):
+    """Reprend une vidéo interrompue ou en erreur à la bonne étape (les segments déjà animés sont gardés)."""
+    p_ = db.q1("SELECT * FROM posts WHERE id=?", (post_id,))
+    if not p_:
+        return None
+    db.x("UPDATE jobs SET status='cancelled' WHERE post_id=? AND status IN ('queued','error')", (post_id,))
+    last = db.q1("SELECT params FROM jobs WHERE post_id=? ORDER BY id DESC LIMIT 1", (post_id,))
+    params = (last or {}).get("params") or {}
+    has_audio = bool(p_.get("audio") and os.path.exists(absmedia(p_["audio"])) and p_.get("chapters") is not None)
+    kind = "video_anim" if has_audio else "video_voice"
+    db.update_post(post_id, status="animation en file" if has_audio else "en file")
+    return add(kind, influencer_id=p_["influencer_id"], post_id=post_id, params=params,
+               priority=PRIO_VIDEO - 1 if has_audio else PRIO_VIDEO)
+
+
 def _check_cancel(jid):
     if jid in _cancel:
         raise InterruptedError("Annulée")
@@ -456,6 +500,8 @@ def worker():
             log(f"Tâche #{job['id']} terminée")
         except InterruptedError:
             set_progress(job["id"], "Annulée", "cancelled")
+            if job.get("post_id"):
+                db.update_post(job["post_id"], status="interrompue")
         except Wait as e:
             set_progress(job["id"], str(e), "queued")
             _job_wait[job["id"]] = time.time() + 60
@@ -475,6 +521,7 @@ def worker():
 
 
 def start():
+    reconcile_posts()
     tts.kill_leftover(log)
     labial.upgrade_size_tokens(log)
     migrate_queue()

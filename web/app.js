@@ -247,10 +247,19 @@ async function loadLong() {
     state.longInf = null; longChips();
   }
   const posts = await api("/api/posts?format=long&all=1");
+  // ne redessine que si quelque chose a changé (sinon la vidéo en cours de lecture serait coupée)
+  const sig = JSON.stringify(posts.map(p => [p.id, p.status, p.video, p.description, p.job]));
+  if (sig === state.longSig) return;
+  state.longSig = sig;
   $("#longFeed").innerHTML = posts.map(p => `
     <div class="litem">
       ${p.video_url ? `<video src="${p.video_url}" controls preload="metadata"></video>` :
-        `<div class="ph169">${p.status === "erreur" ? "⚠ erreur — voir Tâches" : "⏳ " + esc(p.status || "en file")}</div>`}
+        `<div class="ph169" style="flex-direction:column;gap:6px;padding:16px;text-align:center">
+           <div>${["erreur", "interrompue"].includes(p.status) ? "⚠ " + esc(p.status) : "⏳ " + esc(p.status || "en file")}</div>
+           ${p.job ? `<div style="font-size:12px">${esc(p.job.status === "running" ? p.job.progress || "" : p.job.status === "queued" ? "en attente : " + (p.job.progress || "") : "")}</div>` : ""}
+           ${p.job && p.job.error ? `<div style="font-size:11px;color:var(--err);max-height:70px;overflow:auto">${esc(p.job.error.slice(0, 300))}</div>` : ""}
+           ${["erreur", "interrompue"].includes(p.status) ? `<button class="btn" data-resume="${p.id}">Reprendre</button>` : ""}
+         </div>`}
       <div class="body"><h4>${esc(p.topic || "Vidéo longue")}</h4>
         <div class="muted" style="font-size:12px">${esc(p.name)} · @${esc(p.handle)} · <span class="pill ${esc(p.status)}">${esc(p.status)}</span></div>
         ${p.description ? `<div class="desc">${esc(p.description)}</div>` : ""}
@@ -261,7 +270,8 @@ async function loadLong() {
       </div>
     </div>`).join("") || `<div class="empty-state">Aucune vidéo longue pour l'instant.</div>`;
   bindCopy(posts);
-  $$("[data-ldel]").forEach(b => b.onclick = async () => { if (confirm("Supprimer cette vidéo ?")) { await api("/api/posts/" + b.dataset.ldel, {method: "DELETE"}); loadLong(); } });
+  $$("[data-resume]").forEach(b => b.onclick = async () => { await api(`/api/posts/${b.dataset.resume}/resume`, {method: "POST", body: {}}); toast("Reprise en file (les segments déjà animés sont gardés)"); state.longSig = null; loadLong(); });
+  $$("[data-ldel]").forEach(b => b.onclick = async () => { if (confirm("Supprimer cette vidéo ?")) { await api("/api/posts/" + b.dataset.ldel, {method: "DELETE"}); state.longSig = null; loadLong(); } });
 }
 
 // ------------------------------------------------------------ tâches
@@ -365,5 +375,5 @@ setInterval(() => {
   refreshStatus(); refreshLabial();
   if (state.view === "jobs") loadJobs();
   if (state.view === "grid" && !state.openId) loadGrid();
-  if (state.view === "long" && !document.activeElement.closest(".longform")) loadLong();
+  if (state.view === "long") loadLong();   // ne touche qu'à la liste : la saisie en cours n'est jamais effacée
 }, 5000);

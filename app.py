@@ -14,7 +14,7 @@ from core import comfy, config, db, jobs, labial, llm, seed
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "1.3.2"
+VERSION = "1.3.4"
 
 
 def media_url(rel):
@@ -317,8 +317,15 @@ def create_post():
     return jsonify({"ok": True, "post": pid, "job": jid})
 
 
+@app.post("/api/posts/<int:pid>/resume")
+def resume_post(pid):
+    jid = jobs.resume_post(pid)
+    return jsonify({"ok": bool(jid), "job": jid})
+
+
 @app.get("/api/posts")
 def feed():
+    jobs.reconcile_posts()
     fmt = "long" if request.args.get("format") == "long" else "short"
     posts = db.q("SELECT p.*, i.name, i.handle, i.portrait, i.portrait_wide FROM posts p "
                  "JOIN influencers i ON i.id=p.influencer_id "
@@ -328,6 +335,9 @@ def feed():
         p["video_url"] = media_url(p["video"])
         p["srt_url"] = media_url(p.get("srt"))
         p["portrait_url"] = media_url(p["portrait"])
+        if not p["video"]:
+            j = db.q1("SELECT kind, status, progress, error FROM jobs WHERE post_id=? ORDER BY id DESC LIMIT 1", (p["id"],))
+            p["job"] = j
     return jsonify(posts)
 
 
