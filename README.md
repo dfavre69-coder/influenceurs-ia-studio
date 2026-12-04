@@ -69,7 +69,7 @@ Les audios longs sont découpés dans les silences (20 s par segment), puis les 
 - **Montage en un seul encodage**, avec l'encodeur matériel NVIDIA (NVENC) s'il est disponible.
 - L'animation labiale ne s'installe qu'**après** les portraits et les voix.
 
-Avant chaque passage par ComfyUI, Qwen3-TTS est arrêté pour libérer la mémoire ; il s'arrête aussi tout seul si l'appli est fermée. L'onglet **Tâches** affiche la mémoire de la carte graphique, avec un bouton **Libérer la VRAM**, et le journal indique la durée de chaque étape (chargement du modèle, script, voix, animation).
+ComfyUI garde le modèle LTX-2.3 (~24 Go) en mémoire vive même après l'avoir retiré de la carte graphique. Avant Qwen3-TTS, l'appli **arrête donc complètement ComfyUI** (s'il a été lancé par elle) puis le relance au besoin ; s'il a été lancé à la main, elle vide sa file et le décharge. Pendant le chargement de LTX-2.3, ComfyUI peut rester plusieurs minutes sans répondre : l'appli patiente (jusqu'à 15 min) au lieu de conclure à un plantage. Avant chaque passage par ComfyUI, Qwen3-TTS est arrêté pour libérer la mémoire ; il s'arrête aussi tout seul si l'appli est fermée. L'onglet **Tâches** affiche la mémoire de la carte graphique, avec un bouton **Libérer la VRAM**, et le journal indique la durée de chaque étape (chargement du modèle, script, voix, animation).
 
 ## Vidéos longues 16:9
 

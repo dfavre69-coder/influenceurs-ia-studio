@@ -35,7 +35,7 @@ def url(path=""):
 
 def is_up(timeout=2):
     try:
-        return requests.get(url("/system_stats"), timeout=timeout).ok
+        return requests.get(url("/system_stats"), timeout=(min(timeout, 5), timeout)).ok
     except Exception:
         return False
 
@@ -161,7 +161,7 @@ def upload(path):
     with open(path, "rb") as f:
         r = requests.post(url("/upload/image"),
                           files={"image": (os.path.basename(path), f)},
-                          data={"type": "input", "overwrite": "true"}, timeout=120)
+                          data={"type": "input", "overwrite": "true"}, timeout=(10, 600))
     r.raise_for_status()
     j = r.json()
     return (j.get("subfolder") + "/" if j.get("subfolder") else "") + j["name"]
@@ -306,9 +306,22 @@ def describe(name):
 
 
 # ---------------------------------------------------------------- exécution
-def run(wf, log=lambda m: None, timeout=3600):
+class Busy(RuntimeError):
+    """ComfyUI ne répond plus depuis trop longtemps alors que son processus tourne encore."""
+
+
+def process_alive():
+    """Vrai si le ComfyUI lancé par l'appli tourne toujours ; None si ComfyUI a été lancé à la main."""
+    if _proc is None:
+        return None
+    return _proc.poll() is None
+
+
+def run(wf, log=lambda m: None, timeout=4 * 3600, unresponsive_limit=900):
+    """Exécute un workflow. Pendant le chargement d'un gros modèle (LTX-2.3 : ~24 Go), ComfyUI peut rester
+    plusieurs minutes sans répondre : ce n'est PAS un plantage, on attend (jusqu'à 15 min de silence)."""
     client_id = uuid.uuid4().hex
-    r = requests.post(url("/prompt"), json={"prompt": wf, "client_id": client_id}, timeout=60)
+    r = requests.post(url("/prompt"), json={"prompt": wf, "client_id": client_id}, timeout=(10, 300))
     if not r.ok:
         try:
             detail = r.json()
@@ -317,22 +330,80 @@ def run(wf, log=lambda m: None, timeout=3600):
         raise RuntimeError("ComfyUI a refusé le workflow : " + json.dumps(detail, ensure_ascii=False)[:1500])
     pid = r.json()["prompt_id"]
     t0 = time.time()
-    last = 0
-    while time.time() - t0 < timeout:
-        time.sleep(0.4 if time.time() - t0 < 30 else 1.5)     # réponse rapide pour les portraits (quelques s)
-        h = requests.get(url(f"/history/{pid}"), timeout=30).json()
-        if pid in h:
-            entry = h[pid]
-            st = entry.get("status", {})
-            if st.get("status_str") == "error":
-                msgs = [m for m in st.get("messages", []) if m[0] == "execution_error"]
-                err = msgs[0][1].get("exception_message", "erreur") if msgs else "erreur d'exécution"
-                raise RuntimeError("Erreur ComfyUI : " + str(err)[:800])
-            return _collect(entry.get("outputs", {}))
-        if time.time() - last > 15:
-            last = time.time()
-            log(f"ComfyUI travaille… {int(time.time() - t0)} s")
-    raise TimeoutError("ComfyUI : délai dépassé")
+    last_log = 0
+    silent_since = None
+    try:
+        while time.time() - t0 < timeout:
+            time.sleep(0.4 if time.time() - t0 < 30 else 2)     # réponse rapide pour les portraits (quelques s)
+            try:
+                h = requests.get(url(f"/history/{pid}"), timeout=(5, 60)).json()
+                silent_since = None
+            except (requests.ConnectionError, requests.Timeout, ValueError):
+                if process_alive() is False:
+                    raise RuntimeError("ComfyUI s'est arrêté pendant le calcul. Fin du journal :\n" + _tail(LOG_PATH))
+                silent_since = silent_since or time.time()
+                if time.time() - silent_since > unresponsive_limit:
+                    raise Busy(f"ComfyUI ne répond plus depuis {unresponsive_limit // 60} min.")
+                if time.time() - last_log > 15:
+                    last_log = time.time()
+                    log(f"ComfyUI occupé (chargement du modèle ?), on patiente… {int(time.time() - t0)} s")
+                continue
+            if pid in h:
+                entry = h[pid]
+                st = entry.get("status", {})
+                if st.get("status_str") == "error":
+                    msgs = [m for m in st.get("messages", []) if m[0] == "execution_error"]
+                    err = msgs[0][1].get("exception_message", "erreur") if msgs else "erreur d'exécution"
+                    pid = None                                  # déjà terminée : rien à annuler
+                    raise RuntimeError("Erreur ComfyUI : " + str(err)[:800])
+                return _collect(entry.get("outputs", {}))
+            if time.time() - last_log > 15:
+                last_log = time.time()
+                log(f"ComfyUI travaille… {int(time.time() - t0)} s")
+        raise TimeoutError("ComfyUI : délai dépassé")
+    except BaseException:
+        if pid:
+            cancel_prompt(pid)        # jamais de calcul fantôme qui continuerait en arrière-plan
+        raise
+
+
+def cancel_prompt(pid=None):
+    """Retire la demande de la file de ComfyUI et interrompt le calcul en cours."""
+    try:
+        if pid:
+            requests.post(url("/queue"), json={"delete": [pid]}, timeout=(5, 30))
+        else:
+            requests.post(url("/queue"), json={"clear": True}, timeout=(5, 30))
+        requests.post(url("/interrupt"), json={}, timeout=(5, 30))
+    except Exception:
+        pass
+
+
+def queue_empty():
+    try:
+        q = requests.get(url("/queue"), timeout=(5, 30)).json()
+        return not q.get("queue_running") and not q.get("queue_pending")
+    except Exception:
+        return process_alive() is not True
+
+
+def release_for_tts(log=lambda m: None):
+    """Avant Qwen3-TTS : ComfyUI garde le modèle LTX (~24 Go) en MÉMOIRE VIVE même après déchargement de la VRAM.
+    Si l'appli a lancé ComfyUI, on l'arrête complètement (seule façon sûre de rendre la RAM) ;
+    sinon on vide sa file, on décharge tout et on attend qu'il soit au repos."""
+    if process_alive():
+        cancel_prompt()
+        stop()
+        log("ComfyUI arrêté pour laisser la mémoire à Qwen3-TTS (relancé automatiquement ensuite).")
+        time.sleep(3)
+        return
+    if is_up(5):
+        cancel_prompt()
+        free_memory()
+        t0 = time.time()
+        while not queue_empty() and time.time() - t0 < 120:
+            time.sleep(2)
+        time.sleep(3)
 
 
 def _collect(outputs):

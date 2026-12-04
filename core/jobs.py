@@ -350,19 +350,21 @@ def do_video_anim(job):
                     raise
                 except Exception as e:
                     last_err = e
-                    alive = comfy.is_up(3)
-                    log(f"Segment {i}/{len(segs)}, tentative {attempt} : {e}" +
-                        ("" if alive else " — ComfyUI ne répond plus. Fin du journal :\n" + comfy._tail(comfy.LOG_PATH)))
-                    if alive:
-                        comfy.free_memory()                  # vide la VRAM/RAM avant de réessayer
-                        time.sleep(5)
+                    dead = comfy.process_alive() is False or isinstance(e, comfy.Busy)
+                    log(f"Segment {i}/{len(segs)}, tentative {attempt} : {e}")
+                    if dead:
+                        comfy.stop()                         # vraiment planté ou bloqué : relancé à la tentative suivante
                     else:
-                        comfy.stop()                         # processus planté : relancé à la tentative suivante
+                        comfy.free_memory()                  # occupé ou à court de mémoire : on vide et on réessaie
+                        t_wait = time.time()
+                        while not comfy.queue_empty() and time.time() - t_wait < 300:
+                            time.sleep(3)
+                        time.sleep(5)
             if last_err is not None:
-                alive = comfy.is_up(3)
                 raise RuntimeError(
                     f"Animation du segment {i}/{len(segs)} impossible après 3 tentatives : {last_err}"
-                    + ("" if alive else "\nComfyUI s'est arrêté. Fin de data/comfyui.log :\n" + comfy._tail(comfy.LOG_PATH))
+                    + ("" if comfy.process_alive() is not False else
+                       "\nComfyUI s'est arrêté. Fin de data/comfyui.log :\n" + comfy._tail(comfy.LOG_PATH))
                     + f"\n{i - 1} segment(s) déjà animé(s) sont conservés : « Relancer les tâches en erreur » repartira du segment {i}.")
         log(f"Animation de la vidéo #{post['id']} : {len(segs)} segment(s) en {time.time() - t0:.0f} s")
     else:

@@ -77,7 +77,7 @@ def _ensure(log):
     if is_loaded():
         return _proc
     kill_leftover(log)
-    comfy.free_memory()     # 20 Go de VRAM : ComfyUI décharge ses modèles avant Qwen3-TTS
+    comfy.release_for_tts(log)   # ComfyUI garde ~24 Go en RAM : on les rend avant de charger Qwen3-TTS
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     _proc = subprocess.Popen([_python(), "-u", WORKER, "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -89,18 +89,39 @@ def _ensure(log):
     return _proc
 
 
-def _run(job, on_progress, log):
+def _run(job, on_progress, log, _retry=True):
+    try:
+        return _run_once(job, on_progress, log)
+    except _Crashed as e:
+        if not _retry:
+            raise RuntimeError(str(e))
+        log(str(e) + " — nouvel essai.")
+        kill_leftover(log)
+        return _run(job, on_progress, log, _retry=False)
+
+
+class _Crashed(RuntimeError):
+    pass
+
+
+def _crash_message():
+    useful = [l for l in _tail if "SoX" not in l and "sox" not in l and "Fetching" not in l and l.strip()]
+    return ("Le service Qwen3-TTS s'est arrêté brutalement (mémoire vive saturée le plus souvent : "
+            "ComfyUI ou un autre programme en occupe trop). Dernières lignes :\n" + "\n".join(useful[-6:]))
+
+
+def _run_once(job, on_progress, log):
     with _lock:
         proc = _ensure(log)
         try:
             proc.stdin.write(json.dumps(job, ensure_ascii=False) + "\n")
             proc.stdin.flush()
         except OSError:
-            raise RuntimeError("Le service Qwen3-TTS s'est arrêté. Fin du journal :\n" + "\n".join(_tail[-8:]))
+            raise _Crashed(_crash_message())
         while True:
             line = proc.stdout.readline()
             if not line:
-                raise RuntimeError("Le service Qwen3-TTS s'est arrêté. Fin du journal :\n" + "\n".join(_tail[-8:]))
+                raise _Crashed(_crash_message())
             line = line.rstrip()
             if line.startswith("@@PROGRESS "):
                 ev = json.loads(line[11:])
