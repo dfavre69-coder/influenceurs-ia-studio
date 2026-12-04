@@ -129,10 +129,12 @@ def run_design(job):
 
 
 def run_speak(job):
+    """Fait parler une voix. job["sections"] (facultatif) : liste de parties ; leurs instants de début
+    sont renvoyés (chapitres des vidéos longues). Les phrases sont générées par paquets sur le GPU."""
     import numpy as np
     model = load_model(job["model_base"])
     lang = job.get("language", "French")
-    chunks = split_text(job["text"])
+    sections = job.get("sections") or [job["text"]]
     key = (job["ref_audio"], os.path.getmtime(job["ref_audio"]))
     prompt = _prompts.get(key)
     if prompt is None:
@@ -142,24 +144,44 @@ def run_speak(job):
         except Exception:
             prompt = None
     kw = {"voice_clone_prompt": prompt} if prompt is not None else {"ref_audio": job["ref_audio"], "ref_text": job["ref_text"]}
-    progress(step="speak", index=1, total=len(chunks))
-    try:   # toutes les phrases en un seul passage
-        wavs, sr = model.generate_voice_clone(text=chunks, language=[lang] * len(chunks), max_new_tokens=2048, **kw)
-    except Exception as e:
-        if not _is_oom(e) and len(chunks) == 1:
+
+    # (n° de partie, phrase) pour tout le texte
+    chunks = [(si, ch) for si, sec in enumerate(sections) for ch in split_text(sec)]
+    total = len(chunks)
+    batch = max(1, int(job.get("batch", 8)))
+    wavs, sr = [None] * total, 24000
+    i = 0
+    while i < total:
+        group = chunks[i:i + batch]
+        progress(step="speak", index=i + 1, total=total)
+        try:
+            out, sr = model.generate_voice_clone(text=[c[1] for c in group], language=[lang] * len(group),
+                                                 max_new_tokens=2048, **kw)
+            for k, w in enumerate(out):
+                wavs[i + k] = np.asarray(w, dtype="float32")
+            i += len(group)
+        except Exception as e:
+            if len(group) > 1 and _is_oom(e):
+                _free_cuda()
+                batch = max(1, batch // 2)
+                continue
             raise
-        _free_cuda()
-        wavs = []
-        for n, ch in enumerate(chunks, 1):
-            progress(step="speak", index=n, total=len(chunks))
-            w, sr = model.generate_voice_clone(text=ch, language=lang, max_new_tokens=2048, **kw)
-            wavs.append(w[0])
-    out = []
-    for w in wavs:
-        out.append(np.asarray(w, dtype="float32"))
-        out.append(np.zeros(int(sr * 0.18), dtype="float32"))   # courte respiration entre phrases
-    save(job["out"], np.concatenate(out[:-1]) if len(out) > 1 else out[0], sr)
-    progress(step="speak_done", out=job["out"])
+
+    pause = np.zeros(int(sr * 0.18), dtype="float32")          # respiration entre phrases
+    gap = np.zeros(int(sr * 0.6), dtype="float32")             # silence entre deux parties
+    parts, starts, pos, prev = [], [], 0, None
+    for (si, _), w in zip(chunks, wavs):
+        if prev is not None:
+            sil = gap if si != prev else pause
+            parts.append(sil)
+            pos += len(sil)
+        if si != prev:
+            starts.append(round(pos / sr, 2))
+        parts.append(w)
+        pos += len(w)
+        prev = si
+    save(job["out"], np.concatenate(parts), sr)
+    progress(step="speak_done", out=job["out"], section_starts=starts, duration=round(pos / sr, 2))
 
 
 def handle(job):

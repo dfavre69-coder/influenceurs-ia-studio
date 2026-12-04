@@ -19,7 +19,7 @@ from . import comfy, config
 TEMPLATE = "video_ltx2_3_ia2v"
 GITHUB_RAW = "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/{}.json"
 SECONDS_SENTINEL = 9.87          # valeur repère, remplacée par {{SECONDS}} après conversion
-WIDTH, HEIGHT = 720, 1280
+WIDTH_SENTINEL, HEIGHT_SENTINEL = 1111, 2222   # remplacées par {{WIDTH}} / {{HEIGHT}} (vertical ou 16:9)
 
 STATE = {"running": False, "step": "", "error": "", "done": False, "files": []}
 _lock = threading.Lock()
@@ -137,8 +137,8 @@ def configure(ui):
                            "Le modèle officiel a peut-être changé : utilise l'import manuel dans Réglages.")
     values[found["prompt"]] = "{{PROMPT}}"
     values[found["seconds"]] = SECONDS_SENTINEL
-    values[found["width"]] = WIDTH
-    values[found["height"]] = HEIGHT
+    values[found["width"]] = WIDTH_SENTINEL
+    values[found["height"]] = HEIGHT_SENTINEL
     if "enhancer" in found:
         values[found["enhancer"]] = False     # pas de réécriture du texte par Gemma : plus rapide, plus fidèle
     fps = values[found["fps"]] if "fps" in found else 24
@@ -193,8 +193,13 @@ def convert_with_browser(ui, log=lambda m: None):
 def finalize(api):
     for node in api.values():
         for k, v in node.get("inputs", {}).items():
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v - SECONDS_SENTINEL) < 1e-6:
-                node["inputs"][k] = "{{SECONDS}}"
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                if abs(v - SECONDS_SENTINEL) < 1e-6:
+                    node["inputs"][k] = "{{SECONDS}}"
+                elif v == WIDTH_SENTINEL:
+                    node["inputs"][k] = "{{WIDTH}}"
+                elif v == HEIGHT_SENTINEL:
+                    node["inputs"][k] = "{{HEIGHT}}"
     types = {n.get("class_type") for n in api.values()}
     if "LoadAudio" not in types or "LoadImage" not in types:
         raise RuntimeError("Conversion incomplète (LoadImage/LoadAudio absents).")
@@ -298,6 +303,36 @@ def _pending_setup_jobs():
 
 _force = threading.Event()
 _waiting = threading.Event()
+
+
+def upgrade_size_tokens(log=lambda m: None):
+    """parler.json installé par la 1.1/1.2 : taille figée en 720×1280 -> balises {{WIDTH}}/{{HEIGHT}}
+    (nécessaire pour les vidéos longues 16:9)."""
+    p = config.workflow_path(config.get("workflow_talk"))
+    if not (os.path.exists(p) and os.path.exists(config.workflow_path("parler_ltx23_models.json"))):
+        return False
+    with open(p, "r", encoding="utf-8") as f:
+        api = json.load(f)
+    if "{{WIDTH}}" in json.dumps(api):
+        return False
+    changed = 0
+    for node in api.values():
+        if node.get("class_type", "").startswith("PrimitiveInt"):
+            v = node.get("inputs", {}).get("value")
+            if v == 720:
+                node["inputs"]["value"] = "{{WIDTH}}"
+                changed += 1
+            elif v == 1280:
+                node["inputs"]["value"] = "{{HEIGHT}}"
+                changed += 1
+    if changed == 2:
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(api, f, ensure_ascii=False, indent=1)
+        log("Workflow de parole mis à jour : format vertical ou 16:9 au choix.")
+        return True
+    log("Workflow de parole : taille non convertible automatiquement ; relance « Installer maintenant » "
+        "dans Réglages pour activer les vidéos 16:9.")
+    return False
 
 
 def start_install(log, wait_idle=False):

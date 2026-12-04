@@ -165,3 +165,86 @@ def suggest_topics(inf, n=5):
     data = _ask(f"""Propose {n} idées de vidéos courtes et virales pour {inf['name']}, influenceur virtuel du thème
 « {inf['niche']} » (personnalité : {inf['persona'].get('personality')}). Réponds en JSON : {{"topics": ["..."]}}""")
     return data.get("topics", [])[:n]
+
+
+# ---------------------------------------------------------------- vidéos longues (16:9)
+def write_long_script(inf, topic, minutes=None, extra=""):
+    """Script long découpé en parties titrées (deviennent les chapitres YouTube)."""
+    minutes = minutes or config.get("long_minutes")
+    words = int(minutes * 145)
+    n_sections = max(3, min(12, round(minutes * 1.2)))
+    p = inf["persona"]
+    prompt = f"""Tu écris une vidéo YouTube LONGUE (format horizontal) pour un influenceur VIRTUEL (personnage fictif)
+qui parle face caméra.
+
+Personnage : {inf['name']}, {inf['age']} ans, vit à {inf['city']}. Thème : {inf['niche']}.
+Personnalité : {p.get('personality')}. Façon de parler : {p.get('speech_style')}.
+Phrase signature (à placer à la toute fin) : « {p.get('catchphrase')} »
+Sujet : {topic or 'choisis un sujet riche et utile dans son thème'}
+{('Consignes supplémentaires : ' + extra) if extra else ''}
+
+Règles :
+- Texte PARLÉ, français naturel, tutoiement, première personne. Environ {words} mots au total ({minutes} minutes).
+- {n_sections} parties environ : une introduction avec une accroche forte et l'annonce du programme,
+  des parties de fond concrètes (exemples, conseils, anecdotes), une conclusion avec un appel à commenter.
+- Pas d'emoji, pas de didascalies, pas de listes à puces, pas de titres dans le texte parlé.
+- Phrases courtes, faciles à prononcer. Nombres écrits en lettres.
+- Aucune affirmation médicale, financière ou juridique dangereuse. Ne prétends jamais être une personne réelle.
+
+Réponds UNIQUEMENT en JSON :
+{{"title": "titre YouTube accrocheur (moins de 70 caractères)",
+  "description": "description YouTube de 2 à 4 phrases",
+  "hashtags": ["#..."],
+  "sections": [{{"title": "titre court du chapitre", "text": "texte parlé de la partie"}}],
+  "scene": "description EN ANGLAIS en une phrase de l'attitude pendant la vidéo"}}"""
+    data = _ask(prompt)
+    secs = [s for s in data.get("sections", []) if isinstance(s, dict) and s.get("text")]
+    if not secs:
+        raise RuntimeError("Le LLM n'a pas renvoyé de script long exploitable.")
+    data["sections"] = secs
+    data["hashtags"] = _tags(data.get("hashtags"))
+    return data
+
+
+def split_long_text(text, target_words=300, max_sections=15):
+    """Découpe un texte collé en parties (paragraphes regroupés), sans en changer un mot."""
+    paras = [p.strip() for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]
+    if len(paras) <= 1:
+        paras = [p.strip() for p in text.strip().split("\n") if p.strip()] or [text.strip()]
+    total = sum(len(p.split()) for p in paras)
+    target = max(target_words, total // max_sections + 1)
+    sections, cur, n = [], [], 0
+    for p in paras:
+        cur.append(p)
+        n += len(p.split())
+        if n >= target:
+            sections.append("\n".join(cur))
+            cur, n = [], 0
+    if cur:
+        sections.append("\n".join(cur))
+    return sections
+
+
+def describe_long_text(inf, sections):
+    """Titre, description et titres de chapitres pour un texte fourni (le texte n'est pas modifié)."""
+    extraits = "\n".join(f"Partie {i + 1} : {s[:400]}" for i, s in enumerate(sections))
+    data = _ask(f"""Voici le texte d'une vidéo YouTube longue de {inf['name']} (influenceur virtuel, thème {inf['niche']}),
+découpé en {len(sections)} parties (début de chaque partie) :
+{extraits}
+
+Réponds UNIQUEMENT en JSON :
+{{"title": "titre YouTube accrocheur (moins de 70 caractères)", "description": "description de 2 à 4 phrases",
+  "hashtags": ["#..."], "section_titles": ["titre court de chaque partie, dans l'ordre ({len(sections)} titres)"],
+  "scene": "description EN ANGLAIS en une phrase de l'attitude pendant la vidéo"}}""")
+    data["hashtags"] = _tags(data.get("hashtags"))
+    return data
+
+
+def _tags(tags):
+    tags = tags or []
+    if isinstance(tags, str):
+        tags = tags.split()
+    tags = [t if t.startswith("#") else "#" + t for t in tags]
+    if "#IA" not in tags and "#AI" not in tags:
+        tags.append("#IA")
+    return " ".join(tags)

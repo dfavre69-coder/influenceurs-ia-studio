@@ -7,7 +7,10 @@ Au **premier démarrage**, l'application crée automatiquement **60 influenceurs
 - **60 voix uniques** (Qwen3-TTS VoiceDesign : hauteur, timbre, débit et énergie différents pour chacun) ;
 - **60 portraits** verticaux photoréalistes (ComfyUI + Z-Image Turbo).
 
-Ensuite, un clic suffit pour produire une vidéo verticale 9:16 : script → voix → animation labiale → montage avec sous-titres.
+Ensuite, un clic suffit pour produire :
+
+- un **Short vertical 9:16** : script → voix → animation labiale → montage avec sous-titres ;
+- une **vidéo longue 16:9, de durée libre**, à partir d'un sujet (script écrit par Claude, découpé en chapitres) ou d'un texte que tu colles (dit mot pour mot).
 
 ## Comment ça marche
 
@@ -68,6 +71,21 @@ Les audios longs sont découpés dans les silences (20 s par segment), puis les 
 
 Avant chaque passage par ComfyUI, Qwen3-TTS est arrêté pour libérer la mémoire ; il s'arrête aussi tout seul si l'appli est fermée. L'onglet **Tâches** affiche la mémoire de la carte graphique, avec un bouton **Libérer la VRAM**, et le journal indique la durée de chaque étape (chargement du modèle, script, voix, animation).
 
+## Vidéos longues 16:9
+
+Onglet **Vidéos longues 16:9** (ou bouton « Vidéo longue 16:9 » sur la fiche d'un influenceur) :
+
+- **Choisir un sujet** + une durée (2 à 30 min) : Claude écrit un script en parties titrées (introduction, fond, conclusion).
+- **Entrer un texte** : collé tel quel, sans limite de longueur, dit mot pour mot. Une ligne vide sépare les parties. Claude propose seulement le titre, la description et les noms de chapitres.
+
+L'appli génère au premier besoin un **portrait 16:9** de l'influenceur (même description, même graine), anime la parole en 1280×720 par segments de 20 s, et ajoute un léger zoom à un raccord sur deux (montage façon YouTube). Chaque vidéo est livrée avec :
+
+- la vidéo 1920×1080 ;
+- un fichier de sous-titres **.srt** à envoyer sur YouTube (les sous-titres incrustés sont désactivés par défaut en 16:9) ;
+- une **description prête à copier** : résumé, **chapitres horodatés** (calés sur la voix réelle ; au moins 3 chapitres de 10 s, comme l'exige YouTube), mention de l'outil et hashtags.
+
+L'animation labiale est le poste le plus long : compte plusieurs minutes de calcul par minute de vidéo. La case « Aperçu rapide » produit une version sans animation labiale en quelques secondes.
+
 ## Utilisation
 
 - **Influenceurs** : la grille des 60 profils (filtre femmes/hommes/favoris, recherche). Clique sur un profil pour :
@@ -75,7 +93,8 @@ Avant chaque passage par ComfyUI, Qwen3-TTS est arrêté pour libérer la mémoi
   - régénérer son portrait ;
   - créer une vidéo : sujet (ou idées proposées par l'IA), texte libre si tu veux, durée, consignes ;
   - modifier sa personnalité, sa phrase signature et son prompt de portrait.
-- **Fil vidéo** : toutes les vidéos produites, avec leur légende et leurs hashtags.
+- **Shorts 9:16** : les vidéos verticales, avec leur description prête à copier (mention de l'outil incluse, réglable dans Réglages › Descriptions).
+- **Vidéos longues 16:9** : création et fil des vidéos longues (voir plus haut).
 - **Tâches** : avancement, annulation, relance des erreurs, journal.
 - **+ Nouvel influenceur** : crée un personnage supplémentaire, avec sa voix et son portrait.
 

@@ -74,6 +74,14 @@ def init():
     c = conn()
     c.executescript(SCHEMA)
     c.commit()
+    # colonnes ajoutées par les versions suivantes (base existante conservée)
+    for table, col, typ in (("posts", "format", "TEXT DEFAULT 'short'"), ("posts", "description", "TEXT"),
+                            ("posts", "chapters", "TEXT"), ("posts", "srt", "TEXT"),
+                            ("influencers", "portrait_wide", "TEXT")):
+        cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()]
+        if col not in cols:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    c.commit()
     # tâches interrompues par une fermeture brutale -> remises en file
     c.execute("UPDATE jobs SET status='queued', progress='Reprise après redémarrage' WHERE status='running'")
     c.commit()
@@ -83,7 +91,7 @@ def row_to_dict(r):
     if r is None:
         return None
     d = dict(r)
-    for k in ("persona", "appearance", "params"):
+    for k in ("persona", "appearance", "params", "chapters"):
         if k in d and isinstance(d[k], str) and d[k]:
             try:
                 d[k] = json.loads(d[k])

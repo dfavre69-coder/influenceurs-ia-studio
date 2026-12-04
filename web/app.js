@@ -10,6 +10,7 @@ const api = async (url, opt = {}) => {
   if (!r.ok && j.error) throw new Error(j.error);
   return j;
 };
+const copyText = async (t) => { try { await navigator.clipboard.writeText(t); toast("Description copiée"); } catch (e) { prompt("Copie ce texte :", t); } };
 const toast = (m, ms = 2600) => { const t = $("#toast"); t.textContent = m; t.classList.remove("hidden"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), ms); };
 const KIND = {portrait: "Portrait", voices: "Voix", video: "Vidéo", video_voice: "Vidéo · voix", video_anim: "Vidéo · animation"};
 const STATUS = {queued: "en file", running: "en cours", done: "terminé", error: "erreur", cancelled: "annulé"};
@@ -23,7 +24,7 @@ function show(v) {
   $$("nav button").forEach(b => b.classList.toggle("active", b.dataset.view === v));
   $$(".view").forEach(s => s.classList.add("hidden"));
   $("#view-" + v).classList.remove("hidden");
-  ({grid: loadGrid, feed: loadFeed, jobs: loadJobs, settings: loadSettings})[v]();
+  ({grid: loadGrid, feed: loadFeed, long: loadLong, jobs: loadJobs, settings: loadSettings})[v]();
 }
 
 // ------------------------------------------------------------ statut
@@ -110,6 +111,11 @@ async function openProfile(id) {
           <button class="ghost" id="pNew">↻ Nouveau portrait</button>
           <button class="ghost" id="pFav">${i.favorite ? "★ Favori" : "☆ Favori"}</button>
         </div>
+        <div class="box"><h3>🖼 Portrait 16:9 (vidéos longues)</h3>
+          ${i.portrait_wide_url ? `<div class="wide" style="background-image:url('${i.portrait_wide_url}?${t}')"></div>` : `<div class="muted" style="font-size:13px">Créé automatiquement à la première vidéo longue.</div>`}
+          <div class="row"><button class="ghost" id="pWide">${i.portrait_wide_url ? "↻ Nouveau portrait 16:9" : "Créer le portrait 16:9"}</button>
+            <button class="ghost" id="pLong">🎬 Vidéo longue 16:9</button></div>
+        </div>
         <div class="box"><h3>🎙 Voix</h3>
           ${i.voice_url ? `<audio controls src="${i.voice_url}?${t}"></audio>` : `<div class="muted">Voix en cours de création…</div>`}
           <label>Description de la voix (Qwen3-TTS VoiceDesign)</label>
@@ -123,7 +129,7 @@ async function openProfile(id) {
         <h2>${esc(i.name)} <span class="muted" style="font-weight:400">· ${i.age} ans · ${esc(i.city)}</span></h2>
         <div class="muted">@${esc(i.handle)} — ${esc(i.niche)}</div>
 
-        <div class="box" style="margin-top:14px"><h3>🎬 Nouvelle vidéo</h3>
+        <div class="box" style="margin-top:14px"><h3>🎬 Nouveau Short (9:16)</h3>
           <label>Sujet</label>
           <input id="vTopic" placeholder="Laisse vide pour un sujet choisi par l'IA">
           <div class="chips" id="topicChips" style="margin-top:8px">${(p.topics || []).map(x => `<span class="chip">${esc(x)}</span>`).join("")}
@@ -142,7 +148,7 @@ async function openProfile(id) {
         <div class="box"><h3>Vidéos</h3>
           <div class="posts">${i.posts_list.map(po => `
             <div class="post">${po.video_url ? `<video src="${po.video_url}" controls preload="metadata"></video>` : `<div class="muted">${esc(po.topic || "Sans titre")}</div>`}
-              <div class="meta"><span class="pill ${esc(po.status)}">${esc(po.status)}</span> ${esc(po.topic || "")}</div>
+              <div class="meta"><span class="pill ${esc(po.status)}">${esc(po.status)}</span> <span class="pill">${po.format === "long" ? "16:9" : "9:16"}</span> ${esc(po.topic || "")}</div>
               ${po.caption ? `<div class="muted" style="font-size:12px">${esc(po.caption)} <span style="color:#8fb4ff">${esc(po.hashtags || "")}</span></div>` : ""}
               <div class="row"><button class="ghost" data-del="${po.id}">Supprimer</button>${po.video_url ? `<a class="ghost" href="${po.video_url}" download>Télécharger</a>` : ""}</div>
             </div>`).join("") || `<div class="muted">Aucune vidéo pour l'instant.</div>`}</div>
@@ -169,6 +175,8 @@ async function openProfile(id) {
     persona: {personality: $("#fPerso").value, speech_style: $("#fSpeech").value, catchphrase: $("#fCatch").value}}});
   $("#fSave").onclick = async () => { await save(); toast("Enregistré"); };
   $("#pFav").onclick = async () => { await api("/api/influencers/" + id, {method: "POST", body: {favorite: i.favorite ? 0 : 1}}); openProfile(id); };
+  $("#pWide").onclick = async () => { await save(); await api(`/api/influencers/${id}/portrait`, {method: "POST", body: {new_seed: false, wide: true}}); toast("Portrait 16:9 en file"); };
+  $("#pLong").onclick = () => { closeProfile(); state.longInf = id; show("long"); };
   $("#pNew").onclick = async () => { await save(); await api(`/api/influencers/${id}/portrait`, {method: "POST", body: {new_seed: true}}); toast("Nouveau portrait en file"); };
   $("#vNew").onclick = async () => { await save(); await api(`/api/influencers/${id}/voice`, {method: "POST", body: {}}); toast("Nouvelle voix en file"); };
   $("#fDel").onclick = async () => { if (!confirm(`Supprimer ${i.name} et toutes ses vidéos ?`)) return; await api("/api/influencers/" + id, {method: "DELETE"}); closeProfile(); };
@@ -196,8 +204,64 @@ async function loadFeed() {
       <div class="fh"><div class="av" style="${p.portrait_url ? `background-image:url('${p.portrait_url}')` : ""}"></div>
         <div><b>${esc(p.name)}</b><div class="muted" style="font-size:12px">@${esc(p.handle)}</div></div></div>
       <video src="${p.video_url}" controls preload="metadata"></video>
-      <div class="cap" style="margin-top:8px">${esc(p.caption || p.topic || "")} <span class="tags">${esc(p.hashtags || "")}</span></div>
+      <div class="cap" style="margin-top:8px">${esc(p.caption || p.topic || "")} <span class="tags">${esc(p.hashtags || "")}</span>
+        ${p.description ? `<div class="row"><button class="ghost" data-copy="${p.id}">Copier la description</button><a class="ghost" href="${p.video_url}" download>Télécharger</a></div>` : ""}</div>
     </div>`).join("") || `<div class="empty-state">Aucune vidéo encore. Ouvre un influenceur et clique sur « Générer la vidéo ».</div>`;
+  bindCopy(posts);
+}
+
+function bindCopy(list) {
+  $$("[data-copy]").forEach(b => b.onclick = () => { const p = list.find(x => x.id == b.dataset.copy); copyText(p.description || ""); });
+}
+
+// ------------------------------------------------------------ vidéos longues
+let longMode = "topic", longInfs = [];
+$$("#lMode button").forEach(b => b.onclick = () => {
+  $$("#lMode button").forEach(x => x.classList.remove("on")); b.classList.add("on"); longMode = b.dataset.m;
+  $("#lTopicBox").classList.toggle("hidden", longMode !== "topic"); $("#lTextBox").classList.toggle("hidden", longMode !== "text");
+});
+$("#lText").oninput = () => {
+  const w = ($("#lText").value.trim().match(/\S+/g) || []).length;
+  $("#lCount").textContent = w ? `${w} mots — environ ${Math.max(1, Math.round(w / 145))} min de vidéo` : "";
+};
+$("#lInf").onchange = () => { state.longInf = +$("#lInf").value; longChips(); };
+function longChips() {
+  const i = longInfs.find(x => x.id == $("#lInf").value);
+  $("#lChips").innerHTML = i ? (i.persona.topics || []).map(t => `<span class="chip">${esc(t)}</span>`).join("") : "";
+  $$("#lChips .chip").forEach(c => c.onclick = () => $("#lTopic").value = c.textContent);
+}
+$("#lGo").onclick = async () => {
+  const body = {influencer_id: +$("#lInf").value, format: "long", preview: $("#lPrev").checked};
+  if (longMode === "text") { body.script = $("#lText").value; if (!body.script.trim()) return toast("Colle d'abord un texte"); }
+  else { body.topic = $("#lTopic").value; body.minutes = +$("#lMin").value; body.extra = $("#lExtra").value;
+         if (!body.topic.trim()) return toast("Indique un sujet (ou clique une idée)"); }
+  try { await api("/api/posts", {method: "POST", body}); toast("Vidéo longue en file — suis l'avancement ici ou dans Tâches");
+        $("#lText").value = ""; $("#lTopic").value = ""; $("#lCount").textContent = ""; loadLong(); }
+  catch (e) { toast(e.message, 4000); }
+};
+async function loadLong() {
+  if (!longInfs.length || state.longInf) {
+    longInfs = await api("/api/influencers");
+    const cur = state.longInf || +$("#lInf").value || (longInfs[0] && longInfs[0].id);
+    $("#lInf").innerHTML = longInfs.map(i => `<option value="${i.id}" ${i.id == cur ? "selected" : ""}>${esc(i.name)} — ${esc(i.niche)}</option>`).join("");
+    state.longInf = null; longChips();
+  }
+  const posts = await api("/api/posts?format=long&all=1");
+  $("#longFeed").innerHTML = posts.map(p => `
+    <div class="litem">
+      ${p.video_url ? `<video src="${p.video_url}" controls preload="metadata"></video>` :
+        `<div class="ph169">${p.status === "erreur" ? "⚠ erreur — voir Tâches" : "⏳ " + esc(p.status || "en file")}</div>`}
+      <div class="body"><h4>${esc(p.topic || "Vidéo longue")}</h4>
+        <div class="muted" style="font-size:12px">${esc(p.name)} · @${esc(p.handle)} · <span class="pill ${esc(p.status)}">${esc(p.status)}</span></div>
+        ${p.description ? `<div class="desc">${esc(p.description)}</div>` : ""}
+        <div class="row">${p.description ? `<button class="ghost" data-copy="${p.id}">Copier la description</button>` : ""}
+          ${p.video_url ? `<a class="ghost" href="${p.video_url}" download>Télécharger la vidéo</a>` : ""}
+          ${p.srt_url && p.video_url ? `<a class="ghost" href="${p.srt_url}" download>Sous-titres .srt</a>` : ""}
+          <button class="ghost" data-ldel="${p.id}">Supprimer</button></div>
+      </div>
+    </div>`).join("") || `<div class="empty-state">Aucune vidéo longue pour l'instant.</div>`;
+  bindCopy(posts);
+  $$("[data-ldel]").forEach(b => b.onclick = async () => { if (confirm("Supprimer cette vidéo ?")) { await api("/api/posts/" + b.dataset.ldel, {method: "DELETE"}); loadLong(); } });
 }
 
 // ------------------------------------------------------------ tâches
@@ -239,7 +303,10 @@ const FIELDS = [
   ["Texte des vidéos", [["llm_engine", "Moteur (auto = Claude Code s'il est installé, sinon Ollama)", "sel:auto|claude|ollama"],
     ["claude_cli", "Chemin de Claude Code (vide = recherche automatique)"], ["claude_model", "Modèle Claude (vide = celui par défaut)"],
     ["ollama_url", "Adresse d'Ollama (secours)"], ["ollama_model", "Modèle Ollama", "model"], ["script_seconds", "Durée par défaut (s)", "int"]]],
-  ["Montage", [["ffmpeg", "Chemin de ffmpeg (vide = PATH)"], ["subtitles", "Sous-titres incrustés", "bool"],
+  ["Vidéos longues 16:9", [["long_minutes", "Durée visée par défaut (min)", "int"], ["talk_long_size", "Taille d'animation (largeur x hauteur)"],
+    ["long_subtitles", "Sous-titres incrustés (un .srt est toujours fourni)", "bool"], ["long_jumpcut_zoom", "Léger zoom alterné à chaque raccord", "bool"]]],
+  ["Descriptions", [["signature", "Ajouter la mention de l'outil aux descriptions", "bool"], ["signature_text", "Texte de la mention", "text"]]],
+  ["Montage", [["ffmpeg", "Chemin de ffmpeg (vide = PATH)"], ["subtitles", "Sous-titres incrustés (Shorts)", "bool"],
     ["ai_label", "Mention « généré par IA » incrustée (recommandé)", "bool"], ["ai_label_text", "Texte de la mention"]]],
 ];
 async function loadSettings() {
@@ -298,4 +365,5 @@ setInterval(() => {
   refreshStatus(); refreshLabial();
   if (state.view === "jobs") loadJobs();
   if (state.view === "grid" && !state.openId) loadGrid();
+  if (state.view === "long" && !document.activeElement.closest(".longform")) loadLong();
 }, 5000);

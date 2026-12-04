@@ -28,6 +28,17 @@ DEFAULTS = {
                     "photorealistic, static camera"),
     "portrait_width": 768,
     "portrait_height": 1344,
+    "wide_width": 1344,           # portrait paysage pour les vidéos longues 16:9
+    "wide_height": 768,
+    "talk_short_size": "720x1280",   # taille d'animation labiale (largeur x hauteur)
+    "talk_long_size": "1280x720",
+    "long_minutes": 5,            # durée visée par défaut d'une vidéo longue écrite par l'IA
+    "long_subtitles": False,      # sous-titres incrustés dans les vidéos longues (un .srt est toujours fourni)
+    "long_jumpcut_zoom": True,    # léger zoom alterné à chaque raccord (style YouTube)
+    "signature": True,            # ajoute la mention de l'outil aux descriptions prêtes à copier
+    "signature_text": ("🤖 Cette vidéo a été entièrement générée par IA avec mon outil Influenceurs IA Studio : "
+                       "personnage, voix, synchronisation des lèvres et montage. Le personnage est fictif.\n"
+                       "👉 https://github.com/dfavre69-coder/influenceurs-ia-studio"),
     # --- Voix (Qwen3-TTS) ---
     "tts_python": r"D:\ai\qwen3-tts\qwen_env\Scripts\python.exe",
     "tts_model_design": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",

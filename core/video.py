@@ -6,6 +6,7 @@ import subprocess
 from . import config
 
 W, H = 1080, 1920
+SIZES = {"short": (1080, 1920), "long": (1920, 1080)}
 _NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
@@ -49,13 +50,14 @@ def split_audio(path, max_seconds, out_dir):
     return segs
 
 
-def preview_clip(image, seconds, out):
+def preview_clip(image, seconds, out, fmt="short"):
     """Sans workflow de parole : portrait animé (zoom lent) — sert d'aperçu."""
+    w, h = SIZES[fmt]
     frames = int(seconds * 25) + 1
-    vf = (f"scale={W*2}:{H*2}:force_original_aspect_ratio=increase,crop={W*2}:{H*2},"
-          f"zoompan=z='min(zoom+0.0006,1.08)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps=25")
+    vf = (f"scale={w*2}:{h*2}:force_original_aspect_ratio=increase,crop={w*2}:{h*2},"
+          f"zoompan=z='min(zoom+0.0006,1.08)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps=25")
     _run([config.ffmpeg_bin(), "-y", "-loop", "1", "-i", image, "-vf", vf, "-t", f"{seconds:.3f}",
-          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", out])
+          "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-an", out])
     return out
 
 
@@ -65,39 +67,76 @@ def _ts(t):
     return f"{int(h)}:{int(m):02d}:{s:05.2f}"
 
 
-def make_ass(script, total, path, label):
-    """Sous-titres façon Shorts (2 à 4 mots à la fois) + mention IA permanente."""
-    words = script.split()
+def _srt_ts(t):
+    t = max(t, 0)
+    h, r = divmod(t, 3600)
+    m, s = divmod(r, 60)
+    return f"{int(h):02d}:{int(m):02d}:{int(s):02d},{int(round((s - int(s)) * 1000)) % 1000:03d}"
+
+
+def _group(text, max_words):
     groups, cur = [], []
-    for w in words:
+    for w in text.split():
         cur.append(w)
-        if len(cur) >= 3 or re.search(r"[\.\!\?,;:…]$", w):
+        if len(cur) >= max_words or re.search(r"[\.\!\?…]$", w) or (len(cur) >= 3 and re.search(r"[,;:]$", w)):
             groups.append(" ".join(cur))
             cur = []
     if cur:
         groups.append(" ".join(cur))
-    weights = [max(len(g), 4) for g in groups]
-    tot_w = sum(weights) or 1
-    t = 0.0
-    lines = []
-    if config.get("subtitles"):
+    return groups
+
+
+def timeline(sections, starts, total, max_words):
+    """Répartit le texte de chaque partie entre son début (mesuré à la synthèse) et le début suivant."""
+    starts = list(starts or [0.0])[:len(sections)] + [0.0] * max(0, len(sections) - len(starts or [0.0]))
+    out = []
+    for i, sec in enumerate(sections):
+        a = starts[i]
+        b = starts[i + 1] - 0.6 if i + 1 < len(sections) else total
+        groups = _group(sec, max_words)
+        weights = [max(len(g), 4) for g in groups]
+        tot = sum(weights) or 1
+        t = a
         for g, wgt in zip(groups, weights):
-            d = total * wgt / tot_w
-            txt = g.replace("{", "(").replace("}", ")")
-            lines.append(f"Dialogue: 0,{_ts(t)},{_ts(t + d)},Sub,,0,0,0,,{txt}")
+            d = (b - a) * wgt / tot
+            out.append((t, t + d, g))
             t += d
+    return out
+
+
+def write_srt(sections, starts, total, path):
+    with open(path, "w", encoding="utf-8") as f:
+        for n, (a, b, g) in enumerate(timeline(sections, starts, total, 10), 1):
+            f.write(f"{n}\n{_srt_ts(a)} --> {_srt_ts(b)}\n{g}\n\n")
+    return path
+
+
+def make_ass(sections, starts, total, path, label, fmt="short", burn=True):
+    """Sous-titres incrustés (courts pour les Shorts, plus longs en 16:9) + mention IA permanente."""
+    w, h = SIZES[fmt]
+    lines = []
+    if burn:
+        for a, b, g in timeline(sections, starts, total, 3 if fmt == "short" else 9):
+            txt = g.replace("{", "(").replace("}", ")")
+            lines.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Sub,,0,0,0,,{txt}")
     if label:
         lines.append(f"Dialogue: 1,{_ts(0)},{_ts(total + 1)},Label,,0,0,0,,{label}")
+    if fmt == "short":
+        sub = "Style: Sub,Arial,78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,2,80,80,520,1"
+        lab = "Style: Label,Arial,34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,3,2,0,8,40,40,70,1"
+    else:
+        sub = "Style: Sub,Arial,54,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,160,160,70,1"
+        lab = "Style: Label,Arial,28,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,3,2,0,9,30,30,30,1"
     header = f"""[Script Info]
 ScriptType: v4.00+
-PlayResX: {W}
-PlayResY: {H}
+PlayResX: {w}
+PlayResY: {h}
 WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,Arial,78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,2,80,80,520,1
-Style: Label,Arial,34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,3,2,0,8,40,40,70,1
+{sub}
+{lab}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -128,22 +167,35 @@ def _encoder_args():
             "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", "25", "-g", "50"]
 
 
-def assemble(clips, audio, script, out):
-    """Un seul encodage : clips mis au format 1080×1920, enchaînés, voix propre, sous-titres et mention IA."""
+def assemble(clips, audio, sections, starts, out, fmt="short"):
+    """Un seul encodage : clips mis au format (1080×1920 ou 1920×1080), enchaînés, voix propre,
+    sous-titres, mention IA ; un fichier .srt est écrit à côté de la vidéo."""
     global _nvenc
+    w, h = SIZES[fmt]
+    if isinstance(sections, str):
+        sections = [sections]
     work = os.path.dirname(out)
     total = duration(audio)
     label = config.get("ai_label_text") if config.get("ai_label") else ""
-    make_ass(script, total, os.path.join(work, "subs.ass"), label)
+    burn = config.get("subtitles") if fmt == "short" else config.get("long_subtitles")
+    make_ass(sections, starts, total, os.path.join(work, "subs.ass"), label, fmt, burn)
+    write_srt(sections, starts, total, os.path.splitext(out)[0] + ".srt")
     args = [config.ffmpeg_bin(), "-y"]
     for c in clips:
         args += ["-i", os.path.abspath(c)]
     args += ["-i", os.path.abspath(audio)]
-    norm = "".join(f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps=25,setsar=1[v{i}];"
-                   for i in range(len(clips)))
+    norm = ""
+    for i in range(len(clips)):
+        zoom = fmt == "long" and config.get("long_jumpcut_zoom") and i % 2 == 1
+        if zoom:   # raccord : léger zoom avant sur un segment sur deux (montage façon YouTube)
+            z = 1.1
+            norm += (f"[{i}:v]scale={int(w * z)}:{int(h * z)}:force_original_aspect_ratio=increase,"
+                     f"crop={w}:{h}:(iw-{w})/2:(ih-{h})/3,fps=25,setsar=1[v{i}];")
+        else:
+            norm += f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=25,setsar=1[v{i}];"
     chain = "".join(f"[v{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=0,tpad=stop_mode=clone:stop_duration=3"
-    if config.get("subtitles") or label:
-        chain += ",subtitles=subs.ass"     # chemin relatif (cwd = dossier de travail) : pas d'échappement de « C:\ »
+    if burn or label:
+        chain += ",subtitles=subs.ass"     # chemin relatif (cwd = dossier de travail) : pas d'échappement de « C:\\ »
     fc = norm + chain + "[vout]"
     tail = ["-filter_complex", fc, "-map", "[vout]", "-map", f"{len(clips)}:a",
             "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000",

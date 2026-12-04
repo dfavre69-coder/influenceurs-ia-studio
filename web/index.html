@@ -11,7 +11,8 @@
   <div class="brand"><span class="logo">◉</span> Influenceurs IA <small>Studio</small></div>
   <nav>
     <button data-view="grid" class="active">Influenceurs</button>
-    <button data-view="feed">Fil vidéo</button>
+    <button data-view="feed">Shorts 9:16</button>
+    <button data-view="long">Vidéos longues 16:9</button>
     <button data-view="jobs">Tâches <span id="jobBadge" class="badge hidden"></span></button>
     <button data-view="settings">Réglages</button>
   </nav>
@@ -37,6 +38,36 @@
   <!-- FIL -->
   <section id="view-feed" class="view hidden">
     <div id="feed" class="feed"></div>
+  </section>
+
+  <!-- VIDÉOS LONGUES -->
+  <section id="view-long" class="view hidden">
+    <div class="box longform">
+      <h3>🎬 Nouvelle vidéo longue (16:9, durée libre)</h3>
+      <div class="row" style="align-items:flex-end">
+        <div style="flex:2"><label>Influenceur</label><select id="lInf"></select></div>
+        <div class="seg" id="lMode"><button type="button" data-m="topic" class="on">Choisir un sujet</button><button type="button" data-m="text">Entrer un texte</button></div>
+      </div>
+      <div id="lTopicBox">
+        <label>Sujet</label>
+        <input id="lTopic" placeholder="Ex. : 10 astuces pour voyager léger sans rien oublier">
+        <div class="chips" id="lChips" style="margin-top:8px"></div>
+        <div class="row">
+          <div style="flex:1"><label>Durée visée</label>
+            <select id="lMin"><option value="2">2 min</option><option value="3">3 min</option><option value="5" selected>5 min</option><option value="8">8 min</option><option value="10">10 min</option><option value="15">15 min</option><option value="20">20 min</option><option value="30">30 min</option></select></div>
+          <div style="flex:3"><label>Consignes (ton, angle, appel à l'action…)</label><input id="lExtra"></div>
+        </div>
+      </div>
+      <div id="lTextBox" class="hidden">
+        <label>Texte à dire, mot pour mot (longueur libre ; une ligne vide sépare les parties)</label>
+        <textarea id="lText" style="min-height:220px" placeholder="Colle ici ton texte…"></textarea>
+        <div class="muted" id="lCount" style="font-size:13px;margin-top:4px"></div>
+      </div>
+      <label class="check" style="display:flex;gap:8px;align-items:center;color:var(--text);margin-top:10px"><input type="checkbox" id="lPrev" style="width:auto"> Aperçu rapide sans animation labiale</label>
+      <div class="row"><button class="btn" id="lGo">Générer la vidéo longue</button>
+        <span class="muted" style="font-size:13px;align-self:center">L'animation labiale prend du temps : compte plusieurs minutes de calcul par minute de vidéo.</span></div>
+    </div>
+    <div id="longFeed" class="longfeed"></div>
   </section>
 
   <!-- TÂCHES -->

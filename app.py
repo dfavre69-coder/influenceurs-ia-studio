@@ -14,7 +14,7 @@ from core import comfy, config, db, jobs, labial, llm, seed
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 
 def media_url(rel):
@@ -24,6 +24,7 @@ def media_url(rel):
 def enrich(inf):
     inf["portrait_url"] = media_url(inf.get("portrait"))
     inf["voice_url"] = media_url(inf.get("voice_ref"))
+    inf["portrait_wide_url"] = media_url(inf.get("portrait_wide"))
     return inf
 
 
@@ -203,6 +204,7 @@ def get_influencer(iid):
     for p in posts:
         p["video_url"] = media_url(p.get("video"))
         p["audio_url"] = media_url(p.get("audio"))
+        p["srt_url"] = media_url(p.get("srt"))
     inf = enrich(inf)
     inf["posts_list"] = posts
     inf["jobs"] = db.q("SELECT * FROM jobs WHERE influencer_id=? OR post_id IN "
@@ -258,7 +260,8 @@ def delete_influencer(iid):
 def regen_portrait(iid):
     data = request.get_json(force=True) or {}
     jid = jobs.add("portrait", influencer_id=iid,
-                   params={"new_seed": bool(data.get("new_seed", True)), "extra": data.get("extra", "")}, priority=5)
+                   params={"new_seed": bool(data.get("new_seed", True)), "extra": data.get("extra", ""),
+                           "wide": bool(data.get("wide"))}, priority=5)
     return jsonify({"ok": True, "job": jid})
 
 
@@ -301,20 +304,29 @@ def all_portraits():
 def create_post():
     d = request.get_json(force=True)
     iid = int(d["influencer_id"])
-    pid = db.x("INSERT INTO posts (influencer_id, topic, script, status, created) VALUES (?,?,?,?,?)",
-               (iid, d.get("topic", ""), (d.get("script") or "").strip() or None, "en file", time.time()))
+    fmt = "long" if d.get("format") == "long" else "short"
+    script = (d.get("script") or "").strip() or None
+    if fmt == "long" and not script and not (d.get("topic") or "").strip():
+        return jsonify({"ok": False, "error": "Indique un sujet ou colle un texte."}), 400
+    pid = db.x("INSERT INTO posts (influencer_id, topic, script, status, format, created) VALUES (?,?,?,?,?,?)",
+               (iid, d.get("topic", ""), script, "en file", fmt, time.time()))
     jid = jobs.add("video_voice", influencer_id=iid, post_id=pid, priority=jobs.PRIO_VIDEO,
                    params={"seconds": int(d.get("seconds") or config.get("script_seconds")),
+                           "minutes": float(d.get("minutes") or config.get("long_minutes")),
                            "extra": d.get("extra", ""), "preview": bool(d.get("preview"))})
     return jsonify({"ok": True, "post": pid, "job": jid})
 
 
 @app.get("/api/posts")
 def feed():
-    posts = db.q("SELECT p.*, i.name, i.handle, i.portrait FROM posts p JOIN influencers i ON i.id=p.influencer_id "
-                 "WHERE p.video IS NOT NULL ORDER BY p.id DESC LIMIT 200")
+    fmt = "long" if request.args.get("format") == "long" else "short"
+    posts = db.q("SELECT p.*, i.name, i.handle, i.portrait, i.portrait_wide FROM posts p "
+                 "JOIN influencers i ON i.id=p.influencer_id "
+                 "WHERE COALESCE(p.format,'short')=? AND (p.video IS NOT NULL OR ?) ORDER BY p.id DESC LIMIT 200",
+                 (fmt, 1 if request.args.get("all") else 0))
     for p in posts:
         p["video_url"] = media_url(p["video"])
+        p["srt_url"] = media_url(p.get("srt"))
         p["portrait_url"] = media_url(p["portrait"])
     return jsonify(posts)
 

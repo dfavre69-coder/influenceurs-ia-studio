@@ -128,9 +128,17 @@ def design_voices(items, on_progress, log=lambda m: None):
           "batch": config.get("tts_batch"), "items": items}, on_progress, log)
 
 
-def speak(ref_audio, ref_text, text, out, on_progress=lambda e: None, log=lambda m: None):
+def speak(ref_audio, ref_text, text, out, on_progress=lambda e: None, log=lambda m: None, sections=None):
+    """Renvoie la liste des instants de début de chaque partie (une seule partie si sections=None)."""
+    result = {}
+
+    def prog(ev):
+        if ev.get("step") == "speak_done":
+            result.update(ev)
+        on_progress(ev)
     _run({"mode": "speak", "model_base": config.get("tts_model_base"), "language": config.get("tts_language"),
-          "ref_audio": ref_audio, "ref_text": ref_text, "text": text, "out": out}, on_progress, log)
+          "ref_audio": ref_audio, "ref_text": ref_text, "text": text, "sections": sections, "out": out,
+          "batch": 8}, prog, log)
     if not os.path.exists(out):
         raise RuntimeError("Qwen3-TTS n'a pas produit de fichier audio.")
-    return out
+    return result.get("section_starts", [0.0])

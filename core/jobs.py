@@ -115,21 +115,35 @@ def do_portrait(job):
     params = job["params"] or {}
     before_comfy()
     wf = comfy.load_workflow(config.get("workflow_portrait"))
+    wide = bool(params.get("wide"))
     s = params.get("seed") or (inf["seed"] if not params.get("new_seed") else random.randint(1, 2**31 - 1))
-    prompt = inf["portrait_prompt"] + (", " + params["extra"] if params.get("extra") else "")
+    prompt = (wide_prompt(inf["portrait_prompt"]) if wide else inf["portrait_prompt"]) + \
+        (", " + params["extra"] if params.get("extra") else "")
     wf = comfy.patch(wf, {"prompt": prompt, "seed": s,
                           "negative": "cartoon, illustration, 3d render, plastic skin, deformed, extra fingers, text, watermark, blurry",
-                          "width": config.get("portrait_width"), "height": config.get("portrait_height"),
-                          "prefix": f"influencer_studio/inf_{inf['id']:03d}"})
-    set_progress(job["id"], "Génération du portrait…")
+                          "width": config.get("wide_width" if wide else "portrait_width"),
+                          "height": config.get("wide_height" if wide else "portrait_height"),
+                          "prefix": f"influencer_studio/inf_{inf['id']:03d}{'_16x9' if wide else ''}"})
+    set_progress(job["id"], "Génération du portrait 16:9…" if wide else "Génération du portrait…")
     files = comfy.run(wf, lambda m: set_progress(job["id"], m))
     item = comfy.pick(files, comfy.IMAGE_EXT)
     if not item:
         raise RuntimeError("Le workflow portrait n'a produit aucune image.")
     d = config.influencer_dir(inf["id"])
-    dest = os.path.join(d, f"portrait_{int(time.time())}.png")
+    dest = os.path.join(d, f"portrait{'_16x9' if wide else ''}_{int(time.time())}.png")
     comfy.download(item, dest)
-    db.update_influencer(inf["id"], portrait=rel(dest), seed=s)
+    if wide:
+        db.update_influencer(inf["id"], portrait_wide=rel(dest))
+    else:
+        db.update_influencer(inf["id"], portrait=rel(dest), seed=s)
+
+
+def wide_prompt(p):
+    """Version paysage (vidéo YouTube 16:9) du prompt de portrait : même personne, même graine."""
+    p = p.replace("vertical smartphone photo", "horizontal 16:9 YouTube video frame")
+    p = p.replace("Head and shoulders framing", "Medium shot from the chest up, person centered, background visible on both sides")
+    p = p.replace("shot on a modern smartphone", "shot on a mirrorless camera for a YouTube video")
+    return p + ", horizontal widescreen composition, YouTube talking-head setup"
 
 
 def do_voices(job):
@@ -199,15 +213,36 @@ def do_video_voice(job):
     if _talk_mode(params) == "talk":
         _check_talk_models()      # avant tout travail, pour ne pas refaire la voix à chaque tentative
 
-    script, scene = post["script"], params.get("scene", "")
-    if not script:
-        set_progress(jid, f"Écriture du script ({'Claude' if llm.engine() == 'claude' else 'Ollama'})…")
-        t0 = time.time()
-        data = llm.write_script(inf, post["topic"], params.get("seconds"), params.get("extra", ""))
-        log(f"Script écrit par {llm.LAST_ENGINE['name']} en {time.time() - t0:.0f} s")
-        script, scene = data["script"], data.get("scene", "")
-        db.update_post(post["id"], script=script, caption=data.get("caption", ""), hashtags=data.get("hashtags", ""),
-                       topic=post["topic"] or data.get("title", ""))
+    fmt = post.get("format") or "short"
+    engine = "Claude" if llm.engine() == "claude" else "Ollama"
+    scene, titles, meta = params.get("scene", ""), [], {}
+    t0 = time.time()
+    if fmt == "long":
+        if post["script"]:                       # texte fourni : gardé mot pour mot, découpé en parties
+            sections = llm.split_long_text(post["script"])
+            set_progress(jid, f"Titre, description et chapitres ({engine})…")
+            try:
+                meta = llm.describe_long_text(inf, sections)
+                titles = list(meta.get("section_titles") or [])
+            except Exception as e:
+                log(f"Description automatique impossible ({e}) : vidéo sans chapitres.")
+        else:
+            set_progress(jid, f"Écriture du script long ({engine})…")
+            meta = llm.write_long_script(inf, post["topic"], params.get("minutes"), params.get("extra", ""))
+            sections = [x["text"] for x in meta["sections"]]
+            titles = [x.get("title", "") for x in meta["sections"]]
+        scene = meta.get("scene", scene)
+        script = "\n\n".join(sections)
+    else:
+        script, sections = post["script"], None
+        if not script:
+            set_progress(jid, f"Écriture du script ({engine})…")
+            meta = llm.write_script(inf, post["topic"], params.get("seconds"), params.get("extra", ""))
+            script, scene = meta["script"], meta.get("scene", "")
+    if meta:
+        log(f"Texte préparé par {llm.LAST_ENGINE['name']} en {time.time() - t0:.0f} s")
+        db.update_post(post["id"], script=script, caption=meta.get("caption") or meta.get("description", ""),
+                       hashtags=meta.get("hashtags", ""), topic=post["topic"] or meta.get("title", ""))
     db.update_post(post["id"], status="voix")
     _check_cancel(jid)
 
@@ -218,10 +253,17 @@ def do_video_voice(job):
     audio = os.path.join(work, "voix.wav")
     set_progress(jid, "Synthèse vocale (Qwen3-TTS)…")
     t0 = time.time()
-    tts.speak(absmedia(inf["voice_ref"]), inf["voice_ref_text"], script, audio,
-              lambda ev: ev.get("step") == "speak" and set_progress(jid, f"Voix : {ev['total']} phrases…"), log)
-    log(f"Voix de la vidéo #{post['id']} : {video.duration(audio):.0f} s d'audio en {time.time() - t0:.0f} s")
-    db.update_post(post["id"], audio=rel(audio), status="animation en file")
+    starts = tts.speak(absmedia(inf["voice_ref"]), inf["voice_ref_text"], script, audio,
+                       lambda ev: ev.get("step") == "speak" and
+                       set_progress(jid, f"Voix : phrases {ev['index']}–{min(ev['index'] + 7, ev['total'])} sur {ev['total']}"),
+                       log, sections=sections)
+    dur = video.duration(audio)
+    log(f"Voix de la vidéo #{post['id']} : {dur:.0f} s d'audio en {time.time() - t0:.0f} s")
+    timing = {"sections": sections or [script], "starts": starts, "titles": titles}
+    post = db.q1("SELECT * FROM posts WHERE id=?", (post["id"],))
+    db.update_post(post["id"], audio=rel(audio), status="animation en file",
+                   chapters=json.dumps(timing, ensure_ascii=False),
+                   description=compose_description(post, timing, dur, fmt))
     add("video_anim", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 1,
         params={**params, "scene": scene})
 
@@ -234,16 +276,20 @@ def do_video_anim(job):
     jid = job["id"]
     work = os.path.join(config.influencer_dir(inf["id"]), f"post_{post['id']:04d}")
     audio = absmedia(post["audio"])
+    fmt = post.get("format") or "short"
+    timing = post.get("chapters") if isinstance(post.get("chapters"), dict) else {}
     mode = _talk_mode(params)
     if mode == "talk":
         _check_talk_models()
     db.update_post(post["id"], status="animation")
 
-    if not (inf["portrait"] and os.path.exists(absmedia(inf["portrait"]))):
-        set_progress(jid, "Portrait manquant : génération…")
-        do_portrait({"id": jid, "influencer_id": inf["id"], "params": {}})
+    key = "portrait_wide" if fmt == "long" else "portrait"
+    if not (inf[key] and os.path.exists(absmedia(inf[key]))):
+        set_progress(jid, "Portrait 16:9 manquant : génération…" if fmt == "long" else "Portrait manquant : génération…")
+        do_portrait({"id": jid, "influencer_id": inf["id"], "params": {"wide": fmt == "long"}})
         inf = db.q1("SELECT * FROM influencers WHERE id=?", (inf["id"],))
-    portrait = absmedia(inf["portrait"])
+    portrait = absmedia(inf[key])
+    tw, th = (int(x) for x in config.get("talk_long_size" if fmt == "long" else "talk_short_size").lower().split("x"))
 
     clips = []
     if mode == "talk":
@@ -259,6 +305,7 @@ def do_video_anim(job):
             _check_cancel(jid)
             set_progress(jid, f"Animation labiale {i}/{len(segs)} (ComfyUI)…")
             wf = comfy.patch(wf0, {"image": img_name, "audio": comfy.upload(seg), "prompt": prompt,
+                                   "width": tw, "height": th,
                                    "seed": random.randint(1, 2**31 - 1), "fps": fps,
                                    "frames": comfy.frames_for(secs, fps, config.get("talk_frame_rule")),
                                    "seconds": comfy.seconds_for(secs),
@@ -272,12 +319,46 @@ def do_video_anim(job):
         log(f"Animation de la vidéo #{post['id']} : {len(segs)} segment(s) en {time.time() - t0:.0f} s")
     else:
         set_progress(jid, "Aperçu sans animation labiale…")
-        clips.append(video.preview_clip(portrait, video.duration(audio) + 0.2, os.path.join(work, "apercu.mp4")))
+        clips.append(video.preview_clip(portrait, video.duration(audio) + 0.2, os.path.join(work, "apercu.mp4"), fmt))
 
     set_progress(jid, "Montage final (sous-titres, mention IA)…")
-    out = os.path.join(work, f"{inf['handle']}_{post['id']:04d}.mp4")
-    video.assemble(clips, audio, post["script"], out)
-    db.update_post(post["id"], video=rel(out), status="prête" if mode == "talk" else "aperçu")
+    out = os.path.join(work, f"{inf['handle']}_{post['id']:04d}{'_16x9' if fmt == 'long' else ''}.mp4")
+    video.assemble(clips, audio, timing.get("sections") or [post["script"]], timing.get("starts") or [0.0], out, fmt)
+    db.update_post(post["id"], video=rel(out), srt=rel(os.path.splitext(out)[0] + ".srt"),
+                   status="prête" if mode == "talk" else "aperçu")
+
+
+def _clock(t):
+    t = int(t)
+    return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
+
+
+def chapters_lines(timing, total):
+    """Chapitres YouTube : au moins 3, le premier à 0:00, chacun d'au moins 10 s."""
+    titles, starts = timing.get("titles") or [], timing.get("starts") or []
+    pts = [(s_, t) for s_, t in zip(starts, titles) if t]
+    if len(pts) < 3:
+        return []
+    pts[0] = (0.0, pts[0][1])
+    kept = []
+    for i, (s_, t) in enumerate(pts):
+        end = pts[i + 1][0] if i + 1 < len(pts) else total
+        if kept and end - s_ < 10:
+            continue                      # trop court : fusionné avec le précédent
+        kept.append((s_, t))
+    return [f"{_clock(s_)} {t}" for s_, t in kept] if len(kept) >= 3 else []
+
+
+def compose_description(post, timing, total, fmt):
+    parts = [post.get("caption") or ""]
+    ch = chapters_lines(timing, total) if fmt == "long" else []
+    if ch:
+        parts.append("Chapitres :\n" + "\n".join(ch))
+    if config.get("signature") and config.get("signature_text"):
+        parts.append(config.get("signature_text"))
+    if post.get("hashtags"):
+        parts.append(post["hashtags"])
+    return "\n\n".join(p_ for p_ in parts if p_.strip())
 
 
 def _check_cancel(jid):
@@ -345,6 +426,7 @@ def worker():
 
 def start():
     tts.kill_leftover(log)
+    labial.upgrade_size_tokens(log)
     migrate_queue()
     t = threading.Thread(target=worker, daemon=True, name="gpu-worker")
     t.start()
