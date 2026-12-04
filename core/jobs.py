@@ -107,17 +107,29 @@ def migrate_queue():
 
 
 # ---------------------------------------------------------------- exécutants
-def before_comfy():
-    """Qwen3-TTS et LatentSync ne doivent plus occuper la carte graphique quand ComfyUI travaille."""
+_family = [None]
+
+
+def before_comfy(family=None):
+    """Qwen3-TTS et LatentSync ne doivent plus occuper la carte graphique quand ComfyUI travaille.
+    family : « ltx » (animation) ou « zimage » (images). En changeant de famille, on décharge d'abord les
+    modèles de la précédente : avec 28 Go de RAM, LTX (~24 Go) et Z-Image ne tiennent pas ensemble
+    (« Using RAM pressure cache », calcul 10 à 15 fois plus lent)."""
     tts.kill_leftover(log)
     lipsync.kill(log)
     comfy.ensure_started(log)
+    if family and _family[0] and family != _family[0]:
+        log(f"ComfyUI : passage de {_family[0]} à {family}, modèles précédents déchargés.")
+        comfy.free_memory()
+        _wait_queue_empty(120)
+    if family:
+        _family[0] = family
 
 
 def do_portrait(job):
     inf = db.q1("SELECT * FROM influencers WHERE id=?", (job["influencer_id"],))
     params = job["params"] or {}
-    before_comfy()
+    before_comfy("zimage")
     wf = comfy.load_workflow(config.get("workflow_portrait"))
     wide = bool(params.get("wide"))
     s = params.get("seed") or (inf["seed"] if not params.get("new_seed") else random.randint(1, 2**31 - 1))
@@ -408,7 +420,7 @@ def _broll_images(plan, work, fmt, jid):
             and not os.path.exists(os.path.join(work, f"broll_{i:02d}.png"))]
     if not todo:
         return plan
-    before_comfy()
+    before_comfy("zimage")
     wf0 = comfy.load_workflow(config.get("workflow_portrait"))
     w, h = (config.get("wide_width"), config.get("wide_height")) if fmt == "long" else \
         (config.get("portrait_width"), config.get("portrait_height"))
@@ -478,7 +490,7 @@ def _base_clip(inf, fmt, portrait, jid, tw, th):
     d = config.influencer_dir(inf["id"])
     secs = float(config.get("base_seconds"))
     sil = video.silence(secs, os.path.join(d, "silence_base.wav"))
-    before_comfy()
+    before_comfy("ltx")
     wf0 = comfy.load_workflow(config.get("workflow_talk"))
     set_progress(jid, "Clip de base de l'influenceur (une seule fois, LTX)…")
     wf = comfy.patch(wf0, {"image": comfy.upload(portrait), "audio": comfy.upload(sil), "prompt": config.get("base_prompt"),
@@ -581,7 +593,6 @@ def do_video_anim(job):
             json.dump(plan, f, ensure_ascii=False)
         n_broll = sum(1 for it in plan if it["kind"] == "broll")
         log(f"Vidéo #{post['id']} : mode {engine}, {len(plan)} tranche(s) dont {n_broll} plan(s) d'illustration.")
-        before_comfy()
         wf0 = comfy.load_workflow(config.get("workflow_talk"))
         scene = params.get("scene", "")
         prompt = config.get("talk_prompt") + (". " + scene if scene else "")
@@ -613,7 +624,7 @@ def do_video_anim(job):
 
         def render_once(seg, secs, label, tag, scale):
             if state["img"] is None:
-                before_comfy()                       # redémarre ComfyUI s'il s'est arrêté
+                before_comfy("ltx")                  # redémarre ComfyUI s'il s'est arrêté
                 state["img"] = comfy.upload(portrait)
             w2, h2 = (tw, th) if scale == 1 else (int(tw * scale) // 32 * 32, int(th * scale) // 32 * 32)
             wf = comfy.patch(wf0, {"image": state["img"], "audio": comfy.upload(seg), "prompt": prompt,
