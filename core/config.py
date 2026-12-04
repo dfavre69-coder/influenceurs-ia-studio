@@ -48,7 +48,11 @@ DEFAULTS = {
     "llm_engine": "auto",         # auto = Claude Code s'il est installé, sinon Ollama ; ou "claude" / "ollama"
     "claude_cli": "",             # chemin de « claude » (vide = recherche automatique)
     "claude_model": "",           # vide = modèle par défaut de Claude Code
-    "tts_batch": 4,               # voix créées en même temps sur le GPU (réduit tout seul si la VRAM manque)
+    "tts_batch": 4,
+    "voice_candidates": 3,        # voix candidates générées par influenceur ; la mieux notée est gardée
+    "voice_min_score": 70,        # en dessous : seconde chance automatique avec 5 candidates
+    "asr_model": "openai/whisper-large-v3-turbo",   # Whisper (via transformers) pour noter l'intelligibilité
+    "speech_verify": True,        # vidéos : les phrases mal prononcées sont régénérées               # voix créées en même temps sur le GPU (réduit tout seul si la VRAM manque)
     "ollama_url": "http://127.0.0.1:11434",
     "ollama_model": "gemma4:12b",
     "script_seconds": 30,

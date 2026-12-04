@@ -86,6 +86,19 @@ L'appli génère au premier besoin un **portrait 16:9** de l'influenceur (même 
 
 L'animation labiale est le poste le plus long : compte plusieurs minutes de calcul par minute de vidéo. La case « Aperçu rapide » produit une version sans animation labiale en quelques secondes.
 
+## Qualité des voix (automatique)
+
+La création de voix par description est aléatoire : la même description peut donner une voix réussie ou ratée. L'appli ne garde donc pas le premier essai :
+
+1. **3 voix candidates** sont générées pour chaque influenceur, dans le même passage sur la carte graphique ;
+2. chacune reçoit une **note sur 100** : intelligibilité (Whisper retranscrit la phrase, comparée mot à mot au texte demandé), débit, saturation, bruit de fond, silences anormaux ;
+3. la **meilleure est gardée**, puis nettoyée (silences de début et de fin coupés, volume normalisé) : c'est la référence de clonage des vidéos ;
+4. une voix restée **sous 70/100** a droit à une **seconde chance automatique** avec 5 candidates (une seule fois).
+
+Dans les vidéos, chaque phrase est **réécoutée par Whisper** ; celles qui sont mal prononcées sont refaites (2 essais au plus).
+
+La note de chaque voix s'affiche sur sa carte (🎙 vert, jaune ou rouge) et dans sa fiche, avec ce que Whisper a entendu. **Réglages › Lots › Améliorer les voix faibles ou non notées** recrée les voix existantes (dont celles des versions précédentes) selon ce procédé. Whisper passe par `transformers`, déjà installé avec Qwen3-TTS ; son modèle (~1,6 Go) se télécharge au premier usage. Sans Whisper, la note repose sur les autres critères.
+
 ## Utilisation
 
 - **Influenceurs** : la grille des 60 profils (filtre femmes/hommes/favoris, recherche). Clique sur un profil pour :

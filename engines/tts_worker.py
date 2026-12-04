@@ -92,40 +92,185 @@ def _free_cuda():
         pass
 
 
+# ---------------------------------------------------------------- qualité des voix
+_asr = None          # Whisper (via transformers, déjà installé avec qwen-tts) ; False si indisponible
+
+
+def get_asr(model_name):
+    global _asr
+    if _asr is None:
+        try:
+            import torch
+            from transformers import pipeline
+            cuda = torch.cuda.is_available()
+            t0 = time.time()
+            _asr = pipeline("automatic-speech-recognition", model=model_name,
+                            torch_dtype=torch.float16 if cuda else torch.float32, device=0 if cuda else -1)
+            progress(step="loaded", model=model_name.split("/")[-1], seconds=round(time.time() - t0, 1),
+                     device="cuda:0" if cuda else "cpu", attn="—")
+        except Exception as e:
+            _asr = False
+            progress(step="warning", message=f"Whisper indisponible ({str(e)[:120]}) : note de qualité sans intelligibilité.")
+    return _asr or None
+
+
+def _to16k(wav, sr):
+    import numpy as np
+    wav = np.asarray(wav, dtype="float32")
+    if sr == 16000:
+        return wav
+    n = int(len(wav) * 16000 / sr)
+    return np.interp(np.linspace(0, len(wav) - 1, n), np.arange(len(wav)), wav).astype("float32")
+
+
+def _norm_words(t):
+    import unicodedata
+    t = t.lower().replace("’", "'").replace("‘", "'")
+    t = unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode()
+    t = re.sub(r"[^a-z0-9' ]+", " ", t)
+    return [w for w in re.split(r"[\s']+", t) if w]
+
+
+def wer(ref, hyp):
+    r, h = _norm_words(ref), _norm_words(hyp)
+    if not r:
+        return 0.0
+    d = list(range(len(h) + 1))
+    for i in range(1, len(r) + 1):
+        prev, d[0] = d[0], i
+        for j in range(1, len(h) + 1):
+            cur = d[j]
+            d[j] = min(d[j] + 1, d[j - 1] + 1, prev + (r[i - 1] != h[j - 1]))
+            prev = cur
+    return d[len(h)] / len(r)
+
+
+def transcribe(asr, wav, sr, language):
+    lang = {"French": "french", "English": "english"}.get(language, language.lower())
+    out = asr({"raw": _to16k(wav, sr), "sampling_rate": 16000}, generate_kwargs={"language": lang, "task": "transcribe"})
+    return out.get("text", "")
+
+
+def score_audio(wav, sr, text, asr=None, language="French"):
+    """Note sur 100 : intelligibilité (Whisper), débit, saturation, bruit de fond."""
+    import numpy as np
+    wav = np.asarray(wav, dtype="float32")
+    det = {}
+    dur = max(len(wav) / sr, 0.1)
+    score = 100.0
+    # débit (mots par seconde de parole)
+    words = max(1, len(_norm_words(text)))
+    frame = int(sr * 0.02)
+    n = max(1, len(wav) // frame)
+    energy = np.array([float(np.mean(wav[k * frame:(k + 1) * frame] ** 2)) + 1e-10 for k in range(n)])
+    voiced = energy > (np.max(energy) * 10 ** (-35 / 10))
+    speech_s = max(0.1, voiced.sum() * 0.02)
+    rate = words / speech_s
+    det["debit"] = round(rate, 2)
+    if rate < 1.9:
+        score -= (1.9 - rate) * 35
+    elif rate > 4.2:
+        score -= (rate - 4.2) * 35
+    # saturation
+    clip = float(np.mean(np.abs(wav) > 0.99))
+    det["saturation"] = round(clip * 100, 2)
+    score -= min(20, clip * 2000)
+    # bruit de fond : écart entre passages parlés et silences
+    # (3 % les plus calmes : une phrase dite d'une traite n'a que de courtes pauses)
+    snr = 10 * np.log10(np.percentile(energy, 90) / np.percentile(energy, 3))
+    det["snr_db"] = round(float(snr), 1)
+    if snr < 22:
+        score -= min(12, (22 - snr) * 0.8)
+    # silences anormalement longs (bégaiement, coupure)
+    longest, cur = 0, 0
+    for v in voiced:
+        cur = 0 if v else cur + 1
+        longest = max(longest, cur)
+    det["silence_max_s"] = round(longest * 0.02, 2)
+    if longest * 0.02 > 1.2:
+        score -= min(15, (longest * 0.02 - 1.2) * 10)
+    # intelligibilité
+    if asr is not None:
+        try:
+            hyp = transcribe(asr, wav, sr, language)
+            e = wer(text, hyp)
+            det["intelligibilite"] = round(max(0.0, 1 - e) * 100)
+            det["transcription"] = hyp.strip()[:200]
+            score -= min(70, e * 160)
+        except Exception as ex:
+            det["asr_erreur"] = str(ex)[:120]
+    return max(0.0, min(100.0, score)), det
+
+
+def polish(wav, sr):
+    """Voix de référence : silences de début/fin coupés, volume ramené à -1 dBFS (meilleur clonage)."""
+    import numpy as np
+    wav = np.asarray(wav, dtype="float32")
+    frame = int(sr * 0.02)
+    n = max(1, len(wav) // frame)
+    energy = np.array([float(np.mean(wav[k * frame:(k + 1) * frame] ** 2)) + 1e-10 for k in range(n)])
+    idx = np.where(energy > np.max(energy) * 10 ** (-40 / 10))[0]
+    if len(idx):
+        a = max(0, (idx[0] - 5) * frame)
+        b = min(len(wav), (idx[-1] + 10) * frame)
+        wav = wav[a:b]
+    peak = float(np.max(np.abs(wav))) or 1.0
+    return (wav * (0.89 / peak)).astype("float32")
+
+
 def run_design(job):
+    """Crée chaque voix en plusieurs candidates, les note et garde la meilleure (nettoyée)."""
     model = load_model(job["model_design"])
-    items = job["items"]
     lang = job.get("language", "French")
-    batch = max(1, int(job.get("batch", 4)))
+    n_cand = max(1, int(job.get("candidates", 3)))
+    asr = get_asr(job["asr_model"]) if job.get("asr_model") else None
+    items = job["items"]
     total = len(items)
-    done = 0
+    batch = max(1, int(job.get("batch", 4)))
+    # chaque voix est demandée n_cand fois : le tirage aléatoire du modèle donne des voix différentes
+    jobs_ = [(k, g) for g in items for k in range(n_cand)]
+    results = {g["id"]: [] for g in items}
+    done_ids = set()
     i = 0
-    while i < total:
-        group = items[i:i + batch]
-        progress(step="design", index=done + 1, total=total, batch=len(group))
-        t0 = time.time()
+    t0 = time.time()
+    while i < len(jobs_):
+        group = jobs_[i:i + batch * n_cand] if batch * n_cand > 1 else jobs_[i:i + 1]
+        progress(step="design", index=len(done_ids) + 1, total=total, batch=len({g["id"] for _, g in group}),
+                 candidates=n_cand)
         try:
             wavs, sr = model.generate_voice_design(
-                text=[g["text"] for g in group], language=[lang] * len(group),
-                instruct=[g["instruct"] for g in group], max_new_tokens=2048)
-            for g, w in zip(group, wavs):
-                save(g["out"], w, sr)
-                done += 1
-                progress(step="design_done", index=done, total=total, id=g["id"], out=g["out"],
-                         seconds=round((time.time() - t0) / len(group), 1))
-            i += len(group)
+                text=[g["text"] for _, g in group], language=[lang] * len(group),
+                instruct=[g["instruct"] for _, g in group], max_new_tokens=2048)
         except Exception as e:
             if len(group) > 1 and _is_oom(e):
                 _free_cuda()
-                batch = max(1, batch // 2)          # paquet trop gros pour la VRAM : on réduit
-                progress(step="warning", message=f"Mémoire insuffisante : paquets de {batch} voix.")
+                batch = max(1, batch // 2) if batch > 1 else batch
+                if batch == 1 and len(group) <= n_cand:
+                    n_cand = max(1, n_cand - 1)      # dernier recours : moins de candidates
+                progress(step="warning", message="Mémoire insuffisante : paquets réduits.")
+                jobs_ = jobs_[:i] + [(k, g) for k, g in jobs_[i:] if k < n_cand]
                 continue
-            if len(group) > 1:
-                batch = 1                            # autre erreur : on isole la voix fautive
+            for _, g in group:
+                if g["id"] not in done_ids and not results[g["id"]]:
+                    progress(step="design_error", index=len(done_ids) + 1, total=total, id=g["id"], error=str(e))
+                    done_ids.add(g["id"])
+            i += len(group)
+            continue
+        for (_, g), w in zip(group, wavs):
+            sc, det = score_audio(w, sr, g["text"], asr, lang)
+            results[g["id"]].append((sc, det, w))
+        i += len(group)
+        # voix dont toutes les candidates sont prêtes : on garde la meilleure
+        for g in items:
+            if g["id"] in done_ids or len(results[g["id"]]) < n_cand:
                 continue
-            progress(step="design_error", index=done + 1, total=total, id=group[0]["id"], error=str(e))
-            done += 1
-            i += 1
+            best = max(results[g["id"]], key=lambda r: r[0])
+            save(g["out"], polish(best[2], sr), sr)
+            done_ids.add(g["id"])
+            progress(step="design_done", index=len(done_ids), total=total, id=g["id"], out=g["out"],
+                     score=round(best[0]), details=best[1], scores=[round(r[0]) for r in results[g["id"]]],
+                     seconds=round((time.time() - t0) / max(1, len(done_ids)), 1))
+            results[g["id"]] = []
 
 
 def run_speak(job):
@@ -166,6 +311,32 @@ def run_speak(job):
                 batch = max(1, batch // 2)
                 continue
             raise
+
+    # vérification : chaque phrase est réécoutée par Whisper ; les phrases mal prononcées sont refaites
+    asr = get_asr(job["asr_model"]) if job.get("verify") and job.get("asr_model") else None
+    if asr is not None:
+        best = {}
+        for k, (_, text) in enumerate(chunks):
+            try:
+                best[k] = wer(text, transcribe(asr, wavs[k], sr, lang))
+            except Exception:
+                best[k] = 0.0
+        for attempt in (1, 2):
+            bad = [k for k, e in best.items() if e > job.get("max_wer", 0.2)]
+            if not bad:
+                break
+            progress(step="verify", redo=len(bad), total=total, attempt=attempt)
+            try:
+                out, sr = model.generate_voice_clone(text=[chunks[k][1] for k in bad], language=[lang] * len(bad),
+                                                     max_new_tokens=2048, **kw)
+            except Exception:
+                break
+            for k, w in zip(bad, out):
+                e = wer(chunks[k][1], transcribe(asr, w, sr, lang))
+                if e < best[k]:
+                    best[k], wavs[k] = e, np.asarray(w, dtype="float32")
+        progress(step="verified", worst=round(max(best.values()) if best else 0, 2),
+                 redone=sum(1 for e in best.values() if e > 0))
 
     pause = np.zeros(int(sr * 0.18), dtype="float32")          # respiration entre phrases
     gap = np.zeros(int(sr * 0.6), dtype="float32")             # silence entre deux parties

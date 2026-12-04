@@ -77,7 +77,8 @@ def init():
     # colonnes ajoutées par les versions suivantes (base existante conservée)
     for table, col, typ in (("posts", "format", "TEXT DEFAULT 'short'"), ("posts", "description", "TEXT"),
                             ("posts", "chapters", "TEXT"), ("posts", "srt", "TEXT"),
-                            ("influencers", "portrait_wide", "TEXT")):
+                            ("influencers", "portrait_wide", "TEXT"), ("influencers", "voice_score", "REAL"),
+                            ("influencers", "voice_info", "TEXT")):
         cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()]
         if col not in cols:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
@@ -91,7 +92,7 @@ def row_to_dict(r):
     if r is None:
         return None
     d = dict(r)
-    for k in ("persona", "appearance", "params", "chapters"):
+    for k in ("persona", "appearance", "params", "chapters", "voice_info"):
         if k in d and isinstance(d[k], str) and d[k]:
             try:
                 d[k] = json.loads(d[k])

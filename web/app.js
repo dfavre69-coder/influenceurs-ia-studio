@@ -84,7 +84,7 @@ async function loadGrid() {
       <div class="ring"></div>
       <div class="ph ${i.portrait_url ? "" : "empty"}" style="${i.portrait_url ? `background-image:url('${i.portrait_url}')` : ""}">
         ${i.portrait_url ? "" : esc(i.name.split(" ").map(w => w[0]).join(""))}</div>
-      <div class="flags">${i.favorite ? '<span class="flag fav">★</span>' : ""}${i.voice_url ? '<span class="flag" title="Voix prête">🎙</span>' : ""}${i.posts ? `<span class="flag">▶ ${i.posts}</span>` : ""}</div>
+      <div class="flags">${i.favorite ? '<span class="flag fav">★</span>' : ""}${i.voice_url ? `<span class="flag" title="Qualité estimée de la voix" style="color:${i.voice_score == null ? "#ccc" : i.voice_score >= 80 ? "#7ef0a6" : i.voice_score >= 65 ? "#f6d77a" : "#ff9b9b"}">🎙 ${i.voice_score == null ? "" : Math.round(i.voice_score)}</span>` : ""}${i.posts ? `<span class="flag">▶ ${i.posts}</span>` : ""}</div>
       <div class="info"><div class="name">${esc(i.name)}, ${i.age}</div>
         <div class="handle">@${esc(i.handle)} · ${esc(i.city)}</div>
         <span class="niche">${esc(i.niche)}</span></div>
@@ -118,6 +118,10 @@ async function openProfile(id) {
         </div>
         <div class="box"><h3>🎙 Voix</h3>
           ${i.voice_url ? `<audio controls src="${i.voice_url}?${t}"></audio>` : `<div class="muted">Voix en cours de création…</div>`}
+          ${i.voice_score != null ? `<div style="font-size:13px;margin-top:6px"><b>Qualité estimée : ${Math.round(i.voice_score)}/100</b>
+            ${i.voice_info ? `<span class="muted"> — ${i.voice_info.intelligibilite != null ? "intelligibilité " + i.voice_info.intelligibilite + " %, " : ""}débit ${i.voice_info.debit} mots/s${i.voice_info.candidates ? ", candidates notées " + i.voice_info.candidates.join(" / ") : ""}</span>` : ""}
+            ${i.voice_info && i.voice_info.transcription ? `<div class="muted" style="font-size:12px">Whisper a entendu : « ${esc(i.voice_info.transcription)} »</div>` : ""}</div>`
+            : i.voice_url ? `<div class="muted" style="font-size:12px;margin-top:6px">Voix créée par une ancienne version (non notée) : « Recréer la voix » pour l'optimiser.</div>` : ""}
           <label>Description de la voix (Qwen3-TTS VoiceDesign)</label>
           <textarea id="fVoice">${esc(i.voice_instruct)}</textarea>
           <label>Phrase de référence</label>
@@ -309,7 +313,11 @@ const FIELDS = [
   ["Voix (Qwen3-TTS)", [
     ["tts_python", "python.exe de l'environnement qwen_env"], ["tts_model_design", "Modèle VoiceDesign"],
     ["tts_model_base", "Modèle de clonage (Base)"], ["tts_language", "Langue"],
-    ["tts_batch", "Voix créées en même temps sur le GPU (réduit tout seul si la mémoire manque)", "int"]]],
+    ["tts_batch", "Voix créées en même temps sur le GPU (réduit tout seul si la mémoire manque)", "int"],
+    ["voice_candidates", "Candidates par voix (la mieux notée est gardée ; plus = meilleur mais plus long)", "int"],
+    ["voice_min_score", "Note minimale (en dessous : seconde chance automatique avec 5 candidates)", "int"],
+    ["asr_model", "Modèle Whisper pour noter l'intelligibilité"],
+    ["speech_verify", "Vidéos : réécouter chaque phrase et refaire celles mal prononcées", "bool"]]],
   ["Texte des vidéos", [["llm_engine", "Moteur (auto = Claude Code s'il est installé, sinon Ollama)", "sel:auto|claude|ollama"],
     ["claude_cli", "Chemin de Claude Code (vide = recherche automatique)"], ["claude_model", "Modèle Claude (vide = celui par défaut)"],
     ["ollama_url", "Adresse d'Ollama (secours)"], ["ollama_model", "Modèle Ollama", "model"], ["script_seconds", "Durée par défaut (s)", "int"]]],
@@ -344,7 +352,9 @@ async function loadSettings() {
     <div class="box"><h3>Lots</h3>
       <div class="row"><button type="button" class="ghost" id="allPortraits">Générer les portraits manquants</button>
       <button type="button" class="ghost" id="allVoices">Créer les voix manquantes</button>
-      <button type="button" class="ghost" id="allVoicesForce">Recréer toutes les voix</button></div></div>
+      <button type="button" class="ghost" id="allVoicesForce">Recréer toutes les voix</button>
+      <button type="button" class="ghost" id="improveVoices">Améliorer les voix faibles ou non notées</button></div>
+      ${st.voice_avg != null ? `<div class="muted" style="font-size:13px">Note moyenne des voix : ${Math.round(st.voice_avg)}/100 — ${st.voice_weak} voix faibles ou non notées.</div>` : ""}</div>
     <div><button class="btn" type="submit">Enregistrer les réglages</button></div>`;
   const f = $("#settingsForm"); f.innerHTML = html;
   f.onsubmit = async e => {
@@ -366,6 +376,7 @@ async function loadSettings() {
   $("#wfReset").onclick = async () => { await api("/api/workflows/reset_portrait", {method: "POST", body: {}}); loadSettings(); };
   $("#allPortraits").onclick = async () => { const r = await api("/api/portraits/all", {method: "POST", body: {missing_only: true}}); toast(r.count + " portraits en file"); };
   $("#allVoices").onclick = async () => { await api("/api/voices/all", {method: "POST", body: {}}); toast("Voix manquantes en file"); };
+  $("#improveVoices").onclick = async () => { const r = await api("/api/voices/improve", {method: "POST", body: {}}); toast(r.count + " voix à améliorer mises en file"); };
   $("#allVoicesForce").onclick = async () => { if (confirm("Recréer les 60 voix ?")) { await api("/api/voices/all", {method: "POST", body: {force: true}}); toast("Toutes les voix en file"); } };
 }
 

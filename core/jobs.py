@@ -150,43 +150,76 @@ def wide_prompt(p):
 
 
 def do_voices(job):
-    ids = (job["params"] or {}).get("ids") or [job["influencer_id"]]
+    """Crée les voix : plusieurs candidates par influenceur, notées (intelligibilité Whisper, débit, propreté),
+    la meilleure est gardée. Les voix restées sous le seuil ont droit à une seconde chance automatique."""
+    params = job["params"] or {}
+    ids = params.get("ids") or [job["influencer_id"]]
     marks = ",".join("?" * len(ids))
     infs = db.q(f"SELECT * FROM influencers WHERE id IN ({marks})", ids)
-    if not (job["params"] or {}).get("force"):
+    if not params.get("force"):
         infs = [i for i in infs if not (i["voice_ref"] and os.path.exists(absmedia(i["voice_ref"])))]
     if not infs:
         return
+    candidates = params.get("candidates") or config.get("voice_candidates")
     items = []
     for inf in infs:
+        instruct, ref = inf["voice_instruct"], inf["voice_ref_text"] or ""
+        if params.get("force") or params.get("retry"):
+            # recréation : formulations à risque remplacées, phrase de référence enrichie si trop courte
+            for bad, good in seed.RISKY.items():
+                instruct = instruct.replace(bad, good)
+            if len(ref.split()) < 25:
+                ref = ref.rstrip() + seed.RICH_TAIL
+            if (instruct, ref) != (inf["voice_instruct"], inf["voice_ref_text"]):
+                db.update_influencer(inf["id"], voice_instruct=instruct, voice_ref_text=ref)
         out = os.path.join(config.influencer_dir(inf["id"]), f"voix_{int(time.time())}.wav")
-        items.append({"id": inf["id"], "instruct": inf["voice_instruct"], "text": inf["voice_ref_text"], "out": out})
-    errors = []
-
-    durations = []
+        items.append({"id": inf["id"], "instruct": instruct, "text": ref, "out": out})
+    errors, durations, weak, scores = [], [], [], []
 
     def on_prog(ev):
         st = ev.get("step")
         if st == "design":
-            txt = f"Création des voix : {ev['index']}/{ev['total']} (paquet de {ev.get('batch', 1)})"
+            txt = (f"Création des voix : {ev['index']}/{ev['total']} "
+                   f"({ev.get('candidates', 1)} candidates par voix, la meilleure est gardée)")
             if durations:
                 avg = sum(durations) / len(durations)
                 left = (ev["total"] - ev["index"] + 1) * avg
-                txt += f" — {avg:.0f} s par voix, fin du lot dans ~{max(1, round(left / 60))} min"
+                txt += f" — {avg:.0f} s par voix, fin dans ~{max(1, round(left / 60))} min"
             set_progress(job["id"], txt)
         elif st == "design_done":
             if ev.get("seconds"):
                 durations.append(ev["seconds"])
-            db.update_influencer(ev["id"], voice_ref=rel(ev["out"]))
+            sc = ev.get("score")
+            db.update_influencer(ev["id"], voice_ref=rel(ev["out"]), voice_score=sc,
+                                 voice_info={**(ev.get("details") or {}), "candidates": ev.get("scores")})
+            if sc is not None:
+                scores.append(sc)
+                if sc < config.get("voice_min_score"):
+                    weak.append(ev["id"])
         elif st == "design_error":
             errors.append(f"#{ev['id']} : {ev.get('error')}")
             log(f"Voix #{ev['id']} : {ev.get('error')}")
 
     set_progress(job["id"], f"Qwen3-TTS VoiceDesign : {len(items)} voix…" +
                  ("" if tts.is_loaded() else " (chargement du modèle)"))
-    tts.design_voices(items, on_prog, log)
+    tts.design_voices(items, on_prog, log, candidates=candidates)
+    if scores:
+        log(f"Voix créées : note moyenne {sum(scores) / len(scores):.0f}/100 ({len(weak)} sous le seuil)")
+    if weak and not params.get("retry"):
+        log(f"Seconde chance automatique pour {len(weak)} voix faibles (5 candidates chacune).")
+        add("voices", params={"ids": weak, "force": True, "retry": True, "candidates": 5}, priority=job.get("priority", 0))
     if errors:
         raise RuntimeError(f"{len(errors)} voix en échec : " + " | ".join(errors[:3]))
+
+
+def improve_weak_voices():
+    """Recrée (meilleure de 5 candidates) les voix notées sous le seuil ou jamais notées (anciennes versions)."""
+    rows = db.q("SELECT id FROM influencers WHERE voice_score IS NULL OR voice_score < ?", (config.get("voice_min_score"),))
+    ids = [r["id"] for r in rows]
+    for k in range(0, len(ids), VOICE_BATCH):
+        add("voices", params={"ids": ids[k:k + VOICE_BATCH], "force": True, "retry": True, "candidates": 5},
+            priority=PRIO_VOICES)
+    return len(ids)
 
 
 def _talk_mode(params):
@@ -256,10 +289,19 @@ def do_video_voice(job):
     audio = os.path.join(work, "voix.wav")
     set_progress(jid, "Synthèse vocale (Qwen3-TTS)…")
     t0 = time.time()
-    starts = tts.speak(absmedia(inf["voice_ref"]), inf["voice_ref_text"], script, audio,
-                       lambda ev: ev.get("step") == "speak" and
-                       set_progress(jid, f"Voix : phrases {ev['index']}–{min(ev['index'] + 7, ev['total'])} sur {ev['total']}"),
-                       log, sections=sections)
+    def speak_prog(ev):
+        st = ev.get("step")
+        if st == "speak":
+            set_progress(jid, f"Voix : phrases {ev['index']}–{min(ev['index'] + 7, ev['total'])} sur {ev['total']}")
+        elif st == "verify":
+            set_progress(jid, f"Vérification Whisper : {ev['redo']} phrase(s) mal prononcée(s) refaite(s) "
+                              f"(essai {ev['attempt']}/2)…")
+        elif st == "verified" and ev.get("redone"):
+            log(f"Vidéo #{post['id']} : prononciation vérifiée, pire phrase à {round((1 - ev['worst']) * 100)} % "
+                f"d'intelligibilité.")
+
+    starts = tts.speak(absmedia(inf["voice_ref"]), inf["voice_ref_text"], script, audio, speak_prog, log,
+                       sections=sections)
     dur = video.duration(audio)
     log(f"Voix de la vidéo #{post['id']} : {dur:.0f} s d'audio en {time.time() - t0:.0f} s")
     timing = {"sections": sections or [script], "starts": starts, "titles": titles}

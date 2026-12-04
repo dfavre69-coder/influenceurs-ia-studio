@@ -143,10 +143,11 @@ def _run_once(job, on_progress, log):
                 del _tail[:-30]
 
 
-def design_voices(items, on_progress, log=lambda m: None):
-    """items : [{id, instruct, text, out}] — générées par paquets sur le GPU."""
+def design_voices(items, on_progress, log=lambda m: None, candidates=None):
+    """items : [{id, instruct, text, out}] — plusieurs candidates par voix, notées ; la meilleure est gardée."""
     _run({"mode": "design", "model_design": config.get("tts_model_design"), "language": config.get("tts_language"),
-          "batch": config.get("tts_batch"), "items": items}, on_progress, log)
+          "batch": config.get("tts_batch"), "candidates": candidates or config.get("voice_candidates"),
+          "asr_model": config.get("asr_model"), "items": items}, on_progress, log)
 
 
 def speak(ref_audio, ref_text, text, out, on_progress=lambda e: None, log=lambda m: None, sections=None):
@@ -159,7 +160,8 @@ def speak(ref_audio, ref_text, text, out, on_progress=lambda e: None, log=lambda
         on_progress(ev)
     _run({"mode": "speak", "model_base": config.get("tts_model_base"), "language": config.get("tts_language"),
           "ref_audio": ref_audio, "ref_text": ref_text, "text": text, "sections": sections, "out": out,
-          "batch": 8}, prog, log)
+          "batch": 8, "verify": config.get("speech_verify"), "asr_model": config.get("asr_model"),
+          "max_wer": 0.2}, prog, log)
     if not os.path.exists(out):
         raise RuntimeError("Qwen3-TTS n'a pas produit de fichier audio.")
     return result.get("section_starts", [0.0])

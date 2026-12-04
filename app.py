@@ -14,7 +14,7 @@ from core import comfy, config, db, jobs, labial, llm, seed
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "1.3.4"
+VERSION = "1.4.0"
 
 
 def media_url(rel):
@@ -62,6 +62,9 @@ def status():
         "influencers": db.count_influencers(),
         "with_portrait": db.q1("SELECT COUNT(*) n FROM influencers WHERE portrait IS NOT NULL")["n"],
         "with_voice": db.q1("SELECT COUNT(*) n FROM influencers WHERE voice_ref IS NOT NULL")["n"],
+        "voice_avg": (db.q1("SELECT AVG(voice_score) a FROM influencers WHERE voice_score IS NOT NULL") or {}).get("a"),
+        "voice_weak": db.q1("SELECT COUNT(*) n FROM influencers WHERE voice_ref IS NOT NULL AND "
+                            "(voice_score IS NULL OR voice_score < ?)", (config.get("voice_min_score"),))["n"],
         "jobs": counts,
     })
 
@@ -286,6 +289,11 @@ def all_voices():
     ids = [r["id"] for r in db.q("SELECT id FROM influencers ORDER BY id")]
     jobs.add_voice_batches(ids, force)
     return jsonify({"ok": True})
+
+
+@app.post("/api/voices/improve")
+def improve_voices():
+    return jsonify({"ok": True, "count": jobs.improve_weak_voices()})
 
 
 @app.post("/api/portraits/all")

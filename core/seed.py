@@ -111,25 +111,49 @@ CATCH_M = ["Allez, on passe à l'action !", "Dis-moi ce que t'en penses !", "Et 
 # Combinaison hauteur × timbre × débit × énergie -> 60 voix toutes différentes.
 PITCH_W = ["fairly high", "medium-high", "medium", "medium-low", "slightly low"]
 PITCH_M = ["medium-high", "medium", "medium-low", "low", "deep"]
-TIMBRE = ["bright and clear", "warm and round", "soft and slightly breathy", "crisp and articulate",
-          "slightly husky", "velvety and smooth", "light and airy", "rich and resonant"]
+# Les timbres « soufflés » ou « rauques » donnent souvent des voix ratées : remplacés par des timbres nets.
+TIMBRE = ["bright and clear", "warm and round", "soft and clear", "crisp and articulate",
+          "warm and slightly textured", "velvety and smooth", "light and clear", "rich and resonant"]
 PACE = ["relaxed pace", "natural conversational pace", "slightly fast pace", "lively, quick pace", "slow, deliberate pace"]
 ENERGY = ["smiling and upbeat", "calm and reassuring", "playful with a hint of laughter", "confident and direct",
           "enthusiastic and expressive", "gentle and intimate", "motivating like a coach", "curious and friendly"]
 
 # phrase de référence prononcée lors de la création de la voix (devient la référence de clonage)
 REF_LINES = [
-    "Salut, c'est {first} ! Aujourd'hui, au programme : {topic}. Et crois-moi, ça vaut le coup. {catch}",
-    "Coucou, ici {first}. Petit moment ensemble, sujet du jour : {topic}. Installe-toi, on y va. {catch}",
-    "Hey, c'est {first} ! Le thème d'aujourd'hui, c'est : {topic}. J'ai deux ou trois trucs à te dire. {catch}",
+    "Salut, c'est {first} ! Aujourd'hui, au programme : {topic}. Et crois-moi, ça vaut vraiment le coup, "
+    "parce que j'ai testé plein de choses avant de trouver ce qui marche. {catch}",
+    "Coucou, ici {first}. Petit moment ensemble, sujet du jour : {topic}. Installe-toi tranquillement, "
+    "prends un café si tu veux, et on regarde tout ça pas à pas. {catch}",
+    "Hey, c'est {first} ! Le thème d'aujourd'hui, c'est : {topic}. J'ai deux ou trois choses à te dire, "
+    "et je pense sincèrement qu'elles peuvent t'aider dès cette semaine. {catch}",
 ]
+
+
+def _coherent(pitch, timbre, pace, energy):
+    """Écarte les combinaisons contradictoires, sources de voix bizarres."""
+    if ("deep" in pitch or "low" in pitch) and "light" in timbre:
+        return False
+    if "slow" in pace and any(w in energy for w in ("upbeat", "enthusiastic", "coach")):
+        return False
+    if ("quick" in pace or "fast" in pace) and any(w in energy for w in ("calm", "gentle")):
+        return False
+    return True
+
+
+# Pour les voix déjà créées : formulations à risque remplacées lors d'une recréation.
+RISKY = {"soft and slightly breathy": "soft and clear", "slightly husky": "warm and slightly textured",
+         "light and airy": "light and clear"}
+RICH_TAIL = (" J'adore partager mes découvertes avec toi, que ce soit en voyage, en cuisine "
+             "ou dans la vie de tous les jours.")
 
 
 def _voice_instruct(rng, gender, used):
     who = "a young woman in her twenties" if gender == "F" else "a young man in his twenties"
     pitches = PITCH_W if gender == "F" else PITCH_M
-    for _ in range(200):
+    for _ in range(500):
         combo = (rng.choice(pitches), rng.choice(TIMBRE), rng.choice(PACE), rng.choice(ENERGY))
+        if not _coherent(*combo):
+            continue
         if (gender,) + combo not in used:
             used.add((gender,) + combo)
             break
