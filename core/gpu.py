@@ -124,6 +124,9 @@ class Watchdog:
         self.cfg_slow = config.get("watch_slow_factor")       # … ou X fois plus lent que d'habitude
         self.cfg_hold = config.get("watch_hold_s")            # condition tenue au moins…
         self.reason = None
+        self.max_spi = 0.0             # pas le plus long observé pendant ce rendu
+        self.log_size = None
+        self.activity = time.time()    # dernière écriture de ComfyUI dans son journal
 
     def __call__(self):
         now = time.time()
@@ -134,6 +137,14 @@ class Watchdog:
         prog = comfy_progress(self.log_path)
         if prog and prog[:2] != self.last_step:
             self.last_step, self.step_changed = prog[:2], now
+        if prog and prog[2]:
+            self.max_spi = max(self.max_spi, prog[2])
+        try:
+            size = os.path.getsize(self.log_path)
+            if size != self.log_size:
+                self.log_size, self.activity = size, now     # ComfyUI écrit : il charge ou calcule
+        except OSError:
+            pass
         snap = snapshot()
         # affichage : avancement, temps restant estimé, mémoire vidéo
         bits = []
@@ -152,9 +163,14 @@ class Watchdog:
         # « bloqué » seulement si l'on voit l'avancement (journal disponible quand l'appli a lancé ComfyUI).
         # Étape terminée (pas = total) : ComfyUI peut recharger le modèle pendant de longues minutes entre
         # deux étapes, carte presque à l'arrêt : c'est normal, on laisse deux fois plus de temps.
-        limit = self.cfg_stall * (2 if self.last_step and self.last_step[0] >= self.last_step[1] else 1)
-        stalled = self.last_step is not None and now - self.step_changed > limit
-        slow = bool(self.expected) and elapsed > max(self.cfg_slow * self.expected, self.expected + 300)
+        # « Bloqué » = ni pas de calcul ni écriture dans le journal depuis longtemps. La limite suit les pas
+        # observés : avec LTX en partie en RAM, un pas de 3 à 5 min est normal et ne doit pas faire abandonner.
+        limit = max(self.cfg_stall, 4 * self.max_spi)
+        if self.last_step and self.last_step[0] >= self.last_step[1]:
+            limit *= 2         # entre deux étapes : rechargement du modèle, souvent long
+        stalled = self.last_step is not None and now - max(self.step_changed, self.activity) > limit
+        # « trop lent » : seulement très au-delà de l'habitude (le temps varie du simple au triple selon la RAM)
+        slow = bool(self.expected) and elapsed > max(self.cfg_slow * 1.6 * self.expected, self.expected + 1800)
         # une carte au ralenti seule ne suffit PAS (rechargement du modèle entre deux étapes)
         if saturated and (stalled or slow):
             self.sat_since = self.sat_since or now

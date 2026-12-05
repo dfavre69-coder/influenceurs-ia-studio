@@ -134,8 +134,10 @@ def edit_workflow(model="4b"):
 def edit_prompt(v):
     return (f"Keep this exact same person: identical face, facial features, skin tone, hairstyle and expression. "
             f"Transport them to {v['scene']}. Dress them in {v['costume']}. Same head-and-shoulders framing, "
-            f"looking straight into the camera, mouth closed, relaxed natural expression. Ultra realistic photograph, "
-            f"historically accurate architecture, clothing and details, natural period lighting, no modern objects, "
+            f"looking straight into the camera, mouth closed, relaxed natural expression. The whole face is clearly "
+            f"visible and evenly lit, large in the frame: no hat brim, veil, hair, mask or shadow over the eyes, "
+            f"nose or mouth. Ultra realistic photograph, historically accurate architecture, clothing and details, "
+            f"soft natural period light on the face, no modern objects, "
             f"no text, no watermark.")
 
 

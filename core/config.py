@@ -20,7 +20,7 @@ DEFAULTS = {
     # surveillance des tranches d'animation (mémoire vidéo saturée + calcul bloqué ou très lent)
     "watch_enabled": True,
     "watch_grace_s": 240,         # temps laissé au chargement du modèle avant de surveiller
-    "watch_stall_s": 600,         # aucun pas de calcul depuis… -> bloqué
+    "watch_stall_s": 900,         # aucun pas de calcul depuis… -> bloqué
     "watch_slow_factor": 2.5,     # … ou plus de X fois le temps habituel
     "watch_hold_s": 90,           # la situation doit durer au moins…
     "workflow_portrait": "portrait_zimage.json",
@@ -33,6 +33,8 @@ DEFAULTS = {
     "talk_engine": "rapide",      # rapide (LatentSync) ou complet (LTX recalcule toute l'image)
     "lipsync_auto": True,         # installe LatentSync tout seul si le mode rapide est choisi
     "lipsync_installed": False,
+    "lipsync_fail": "",           # méthode d'installation qui a échoué (pas de nouvel essai automatique)
+    "cfg_rev": 2,
     "lipsync_version": "auto",    # auto = 1.6 si la carte a 18 Go ou plus, sinon 1.5
     "lipsync_steps": 20,
     "lipsync_segment_s": 30,
@@ -100,6 +102,16 @@ _lock = threading.Lock()
 _cfg = None
 
 
+def _migrate(cfg, saved):
+    rev = saved.get("cfg_rev") or 1
+    if rev < 2:
+        # 2.2.1 : surveillance moins pressée. LTX (24 Go) ne tient pas dans 20 Go de VRAM : des pas de
+        # 3 à 5 min sont normaux avec 28 Go de RAM ; 5 ou 10 min d'attente arrêtaient des rendus qui avançaient.
+        if (cfg.get("watch_stall_s") or 0) < 900:
+            cfg["watch_stall_s"] = 900
+    cfg["cfg_rev"] = 2
+
+
 def load():
     global _cfg
     with _lock:
@@ -110,7 +122,9 @@ def load():
             if os.path.exists(CONFIG_PATH):
                 try:
                     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                        cfg.update(json.load(f))
+                        saved = json.load(f)
+                    cfg.update(saved)
+                    _migrate(cfg, saved)
                 except Exception:
                     pass
             _cfg = cfg

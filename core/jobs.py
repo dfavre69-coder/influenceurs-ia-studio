@@ -391,15 +391,28 @@ def do_video_voice(job):
         params={**params, "scene": scene})
 
 
-def _engine():
-    """« rapide » (LatentSync : seule la bouche est recalculée) ou « complet » (LTX recalcule toute l'image)."""
+def _engine(jid=None):
+    """« rapide » (LatentSync : seule la bouche est recalculée) ou « complet » (LTX recalcule toute l'image).
+    Si LatentSync manque, on l'installe AVANT d'animer plutôt qu'en parallèle d'un rendu LTX : l'installation
+    (pip, torch) prend la RAM dont LTX a besoin, et le mode rapide finit bien plus vite que le mode complet."""
     if config.get("talk_engine") != "rapide":
         return "complet"
     if lipsync.ready():
         return "rapide"
-    if config.get("lipsync_auto") and not lipsync.STATE["running"] and not lipsync.STATE["error"]:
-        log("Mode rapide demandé : installation de LatentSync en arrière-plan ; en attendant, mode complet (LTX).")
+    if not lipsync.STATE["running"]:
+        if not lipsync.auto_allowed():
+            return "complet"
+        log("Mode rapide demandé : installation de LatentSync d'abord (une seule fois), la vidéo attend.")
         lipsync.start_install(log)
+        time.sleep(1)
+    while lipsync.STATE["running"]:
+        if jid:
+            _check_cancel(jid)
+            set_progress(jid, "Installation de LatentSync (mode rapide) : " + (lipsync.STATE["step"] or "…"))
+        time.sleep(3)
+    if lipsync.ready():
+        return "rapide"
+    log("LatentSync indisponible : animation en mode complet (LTX).")
     return "complet"
 
 
@@ -550,6 +563,7 @@ def do_video_lipsync(job):
         absmedia(inf["base_clip_wide" if fmt == "long" else "base_clip"])
     loop_len = video.duration(base)
     faces = [i for i, it in enumerate(plan) if it["kind"] == "face"]
+    fixes = []
     t0 = time.time()
     clips = []
     for i, it in enumerate(plan):
@@ -564,14 +578,32 @@ def do_video_lipsync(job):
             drive = video.loop_cut(base, it["start"] % loop_len, it["secs"] + 0.2,
                                    os.path.join(work, f"drive_{i + 1:02d}.mp4"))
             ts = time.time()
-            lipsync.sync(drive, it["seg"], out, log)
-            gpu.record("lipsync", it["secs"], time.time() - ts)
+            for attempt in (1, 2):
+                try:
+                    lipsync.sync(drive, it["seg"], out, log)
+                    gpu.record("lipsync", it["secs"], time.time() - ts)
+                    break
+                except InterruptedError:
+                    raise
+                except Exception as e:
+                    if attempt == 1:
+                        log(f"Vidéo #{post['id']} : lèvres {k}/{len(faces)}, échec ({str(e)[:200]}) → nouvel essai.")
+                        continue
+                    # Visage introuvable (chapeau, perruque, pénombre d'époque…) ou autre échec persistant :
+                    # on garde le clip de base sur cette tranche, la vidéo va au bout.
+                    import shutil as _sh
+                    _sh.copyfile(drive, out)
+                    fixes.append(k)
+                    log(f"Vidéo #{post['id']} : lèvres {k}/{len(faces)} impossibles ({str(e)[:200]}) → "
+                        f"clip de base conservé sur cette tranche.")
             left = sum(gpu.expected("lipsync", plan[j]["secs"]) or 0 for j in faces[k:])
-            log(f"Vidéo #{post['id']} : lèvres {k}/{len(faces)} ({it['secs']:.0f} s) en {time.time() - ts:.0f} s"
-                + (f", reste ~{left / 60:.0f} min" if left else ""))
+            if not (fixes and fixes[-1] == k):
+                log(f"Vidéo #{post['id']} : lèvres {k}/{len(faces)} ({it['secs']:.0f} s) en {time.time() - ts:.0f} s"
+                    + (f", reste ~{left / 60:.0f} min" if left else ""))
         clips.append(out)
     log(f"Vidéo #{post['id']} : {len(faces)} tranche(s) synchronisée(s) en {time.time() - t0:.0f} s "
-        f"(+ {len(plan) - len(faces)} plan(s) d'illustration)")
+        f"(+ {len(plan) - len(faces)} plan(s) d'illustration)"
+        + (f" ; {len(fixes)} sans synchronisation" if fixes else ""))
     _finish(post, inf, work, fmt, timing, clips, [it["secs"] for it in plan], "prête", jid)
 
 
@@ -609,13 +641,14 @@ def do_video_anim(job):
     vy = post.get("voyage") if isinstance(post.get("voyage"), dict) else None
     if vy:   # voyage dans le temps : l'influenceur (même visage) en costume, dans le décor de l'époque
         os.makedirs(work, exist_ok=True)
-        before_comfy("klein")
+        if not os.path.exists(os.path.join(work, "voyage_scene.png")):
+            before_comfy("klein")          # sinon rien à calculer : inutile de décharger / recharger LTX
         portrait = voyage.make_scene(portrait, os.path.join(work, "voyage_scene.png"), vy,
                                      lambda m: set_progress(jid, m), log)
 
     clips, durs = [], []
     if mode == "talk":
-        engine = _engine()
+        engine = _engine(jid)
         seg_max = config.get("lipsync_segment_s") if engine == "rapide" else config.get("talk_max_seconds")
         if fmt == "long" and config.get("broll_ratio") > 0:
             seg_max = min(seg_max, 15)          # tranches courtes : rythme des plans d'illustration
@@ -652,7 +685,7 @@ def do_video_anim(job):
             db.update_post(post["id"], status="lèvres en file")
             add("video_lipsync", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 2, params=params)
             return
-        state = {"img": None}
+        state = {"img": None, "fixes": []}
         size_key = f"{tw}x{th}"
 
         def render_once(seg, secs, label, tag, scale):
@@ -726,9 +759,14 @@ def do_video_anim(job):
                         comfy.free_memory()
                         _wait_queue_empty()
                     else:
-                        raise RuntimeError(f"{label} : mémoire vidéo saturée malgré toutes les solutions "
-                                           f"(vider, couper, --lowvram, résolution réduite). Baisse « Durée max d'un "
-                                           f"segment » ou la taille d'animation dans Réglages.")
+                        # Plutôt que d'abandonner toute la vidéo : cette tranche devient un plan fixe animé
+                        # (lent zoom sur l'influenceur), la voix continue. La vidéo va au bout.
+                        out = os.path.join(work, f"clip_{tag}.mp4")
+                        video.still_clip(portrait, secs, out, fmt, variant=len(state["fixes"]))
+                        state["fixes"].append(label)
+                        log(f"→ {label} : mémoire insuffisante malgré tout, remplacé par un plan fixe animé "
+                            f"(sans mouvement des lèvres) pour que la vidéo aille au bout.")
+                        return [(out, secs)]
                 except Exception as e:
                     errors += 1
                     dead = comfy.process_alive() is False or isinstance(e, comfy.Busy)
@@ -785,7 +823,9 @@ def do_video_anim(job):
                 left = sum(gpu.expected(size_key, s2) or 0 for _, s2 in segs[i:])
                 if left:
                     log(f"Vidéo #{post['id']} : reste environ {left / 60:.0f} min d'animation.")
-        log(f"Animation de la vidéo #{post['id']} : {len(segs)} segment(s) en {time.time() - t0:.0f} s")
+        log(f"Animation de la vidéo #{post['id']} : {len(segs)} segment(s) en {time.time() - t0:.0f} s"
+            + (f" ; {len(state['fixes'])} en plan fixe faute de mémoire ({', '.join(state['fixes'])})"
+               if state["fixes"] else ""))
     else:
         set_progress(jid, "Aperçu sans animation labiale…")
         clips.append(video.preview_clip(portrait, video.duration(audio) + 0.2, os.path.join(work, "apercu.mp4"), fmt))

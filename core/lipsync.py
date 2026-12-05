@@ -31,6 +31,12 @@ DEPS = ["diffusers==0.32.2", "transformers==4.48.0", "decord==0.6.0", "accelerat
         "ffmpeg-python==0.2.0", "imageio==2.31.1", "imageio-ffmpeg==0.5.1", "huggingface-hub==0.30.2",
         "numpy==1.26.4", "kornia==0.8.0", "onnxruntime-gpu==1.21.0", "DeepCache==0.1.1", "matplotlib",
         "soundfile", "tqdm", "packaging"]
+# Versions imposées à TOUTES les installations de l'environnement : la roue insightface pour Windows est
+# compilée pour numpy 1.x ; sans garde-fou, ses dépendances (albumentations → opencv récent) montent numpy
+# en 2.x et « import insightface » échoue (erreur vue sur le Shadow).
+CONSTRAINTS = ["numpy==1.26.4", "opencv-python==4.9.0.80", "opencv-python-headless==4.9.0.80",
+               "albumentations==1.4.3"]
+RECIPE = "3"          # change quand la méthode d'installation change : une installation ratée est retentée une fois
 _NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 STATE = {"running": False, "step": "", "error": "", "done": False}
@@ -143,28 +149,66 @@ def install(log=lambda m: None):
             log(f"LatentSync : environnement Python {pv} ({base})")
             _run([base, "-m", "venv", VENV], "Création de l'environnement")
         py = py_exe()
+        cons = os.path.join(ENG, "latentsync_constraints.txt")
+        with open(cons, "w", encoding="utf-8") as f:
+            f.write("\n".join(CONSTRAINTS) + "\n")
+        pip = [py, "-m", "pip", "install", "-q", "-c", cons]
         _run([py, "-m", "pip", "install", "-q", "--upgrade", "pip"], "Mise à jour de pip")
         _run([py, "-m", "pip", "install", "-q", "torch==2.5.1", "torchvision==0.20.1",
               "--index-url", "https://download.pytorch.org/whl/cu121"], "Installation de torch (CUDA 12.1, ~2,5 Go)")
-        _run([py, "-m", "pip", "install", "-q"] + DEPS, "Installation des dépendances")
+        _run(pip + DEPS, "Installation des dépendances")
         pv = _run([py, "-c", "import sys;print(f'{sys.version_info.major}{sys.version_info.minor}')"], "Version").strip()
         if os.name == "nt":       # version Windows toute prête (sinon compilation C++ nécessaire)
-            _run([py, "-m", "pip", "install", "-q", INSIGHTFACE_WHL.format(v=pv)], "Installation d'insightface")
+            _run(pip + [INSIGHTFACE_WHL.format(v=pv)], "Installation d'insightface")
         else:
-            _run([py, "-m", "pip", "install", "-q", "insightface==0.7.3"], "Installation d'insightface")
+            _run(pip + ["insightface==0.7.3"], "Installation d'insightface")
+        # remet numpy 1.26 / opencv 4.9 si une installation précédente les avait montés en version
+        _run(pip + ["--force-reinstall", "--no-deps"] + CONSTRAINTS, "Réparation de numpy / opencv")
+        _patch_insightface(py)
         v = version()
         STATE["step"] = f"Téléchargement du modèle LatentSync {v}…"
         download_checkpoints(v)
-        _run([py, "-c", "import latentsync.pipelines.lipsync_pipeline, insightface, decord, DeepCache; print('ok')"],
-             "Vérification", cwd=REPO)
-        config.update({"lipsync_installed": True})
+        for mod in ("numpy", "cv2", "torch", "insightface.app", "decord", "DeepCache",
+                    "latentsync.pipelines.lipsync_pipeline"):
+            _run([py, "-c", f"import {mod}"], f"Vérification ({mod})", cwd=REPO)
+        config.update({"lipsync_installed": True, "lipsync_fail": ""})
         STATE.update(step=f"LatentSync {v} prêt.", done=True)
         log(f"LatentSync {v} installé : mode rapide disponible.")
     except Exception as e:
-        STATE.update(error=str(e)[:1500], step="Erreur")
-        log("Installation de LatentSync : " + str(e)[:500])
+        msg = str(e)
+        STATE.update(error=msg[:1500], step="Erreur")
+        config.update({"lipsync_fail": RECIPE})
+        head, _, rest = msg.partition("\n")
+        tail = [ln for ln in rest.strip().splitlines() if ln.strip()][-3:]
+        log("Installation de LatentSync : " + head + (" — " + " | ".join(t.strip() for t in tail) if tail else "")
+            + " → mode complet (LTX) en attendant ; bouton « Installer » dans Réglages pour réessayer.")
     finally:
         STATE["running"] = False
+
+
+def _patch_insightface(py):
+    """LatentSync n'utilise que la détection de visage d'insightface. Son module « mask_renderer »
+    (albumentations + extension compilée face3d) est la source habituelle des échecs d'import sous Windows :
+    on le rend facultatif."""
+    out = _run([py, "-c", "import importlib.util,os;s=importlib.util.find_spec('insightface');"
+                          "print(os.path.dirname(s.origin))"], "Localisation d'insightface").strip()
+    f = os.path.join(out, "app", "__init__.py")
+    try:
+        with open(f, "r", encoding="utf-8") as fh:
+            txt = fh.read()
+    except OSError:
+        return
+    line = "from .mask_renderer import *"
+    if line in txt and "except Exception" not in txt:
+        txt = txt.replace(line, "try:\n    " + line + "\nexcept Exception:\n    pass")
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write(txt)
+
+
+def auto_allowed():
+    """Installation automatique permise ? Pas si la même méthode a déjà échoué (évite de la relancer
+    à chaque démarrage pendant un rendu : pip + torch occupent la RAM dont LTX a besoin)."""
+    return config.get("lipsync_auto") and config.get("lipsync_fail") != RECIPE
 
 
 def start_install(log):

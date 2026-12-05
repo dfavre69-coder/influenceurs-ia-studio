@@ -14,7 +14,7 @@ from core import comfy, config, db, jobs, labial, lipsync, llm, sage, seed, voya
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 
 
 def media_url(rel):
@@ -142,6 +142,7 @@ def labial_status():
 @app.post("/api/lipsync/install")
 def lipsync_install():
     lipsync.STATE["error"] = ""
+    config.update({"lipsync_fail": ""})
     lipsync.start_install(jobs.log)
     return jsonify({"ok": True})
 

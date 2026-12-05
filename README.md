@@ -76,7 +76,12 @@ Les audios longs sont découpés dans les silences (20 s par segment), puis les 
 1. vider la mémoire et réessayer ;
 2. couper la tranche en deux morceaux plus légers ;
 3. relancer ComfyUI en mode `--lowvram` (gardé ensuite, visible dans Réglages) ;
-4. dernier recours : animer cette tranche en résolution réduite (75 %).
+4. animer cette tranche en résolution réduite (75 %) ;
+5. si rien ne passe : la tranche devient un plan fixe animé (lent zoom, voix continue) et **la vidéo va quand même au bout**.
+
+« Bloqué » veut dire : ni nouveau pas de calcul ni écriture de ComfyUI dans son journal depuis 15 min, ou quatre fois le pas le plus long observé. Avec LTX (24 Go) sur une carte de 20 Go et 28 Go de RAM, des pas de 3 à 5 min sont normaux : ils ne déclenchent plus rien.
+
+En mode rapide, une tranche où LatentSync ne trouve pas le visage (chapeau, perruque, pénombre d'époque) est réessayée une fois, puis garde le clip de base : la vidéo n'est jamais bloquée pour ça. Si LatentSync n'est pas encore installé, la vidéo **attend la fin de son installation** au lieu de lancer en parallèle un long rendu LTX. Une installation ratée n'est pas relancée à chaque démarrage : bouton « Installer » dans Réglages pour réessayer.
 
 - **Scripts écrits par Claude** (`claude -p`, abonnement Claude) : la carte graphique n'est plus sollicitée pour le texte. Ollama ne sert qu'en secours. Réglable dans Réglages › Texte des vidéos.
 - **Qwen3-TTS reste chargé** tant que les tâches de voix s'enchaînent : les 60 voix du premier démarrage n'entraînent qu'un seul chargement du modèle.
