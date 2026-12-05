@@ -377,6 +377,12 @@ async function loadGpu() {
 }
 $("#btnRetry").onclick = async () => { await api("/api/jobs/retry", {method: "POST", body: {}}); loadJobs(); };
 $("#btnClear").onclick = async () => { await api("/api/jobs/clear", {method: "POST", body: {}}); loadJobs(); };
+$("#btnDiag").onclick = async () => {
+  toast("Rapport en cours…");
+  const r = await api("/api/diagnostic", {method: "POST", body: {}});
+  const a = document.createElement("a"); a.href = "/api/diagnostic/" + r.file; a.download = r.file; document.body.appendChild(a); a.click(); a.remove();
+  toast("Rapport téléchargé : " + r.file + " (aussi dans data\\diagnostics)", 5000);
+};
 $("#btnLog").onclick = async () => { const l = $("#log"); l.classList.toggle("hidden"); if (!l.classList.contains("hidden")) l.textContent = (await api("/api/log")).join("\n"); };
 async function loadComfyState() {
   const c = await api("/api/comfy/state");
@@ -437,6 +443,9 @@ const FIELDS = [
   ["Vidéos longues 16:9", [["long_minutes", "Durée visée par défaut (min)", "int"], ["talk_long_size", "Taille d'animation (largeur x hauteur)"],
     ["long_subtitles", "Sous-titres incrustés (un .srt est toujours fourni)", "bool"], ["long_jumpcut_zoom", "Léger zoom alterné à chaque raccord", "bool"]]],
   ["Voyages dans le temps", [["voyage_edit_model", "Modèle de mise en scène : 4b = FLUX.2 Klein 4B (Apache 2.0, usage commercial autorisé) ; 9b = meilleur rendu mais licence NON commerciale (pas de vidéos monétisées)", "sel:4b|9b"]]],
+  ["Robustesse", [["auto_retry", "Nouveaux essais automatiques après une erreur passagère", "int"],
+    ["auto_resume", "Au démarrage, reprendre automatiquement les vidéos interrompues", "bool"],
+    ["prevent_sleep", "Empêcher la mise en veille de Windows pendant un rendu", "bool"]]],
   ["Descriptions", [["signature", "Ajouter la mention de l'outil aux descriptions", "bool"], ["signature_text", "Texte de la mention", "text"]]],
   ["Montage", [["ffmpeg", "Chemin de ffmpeg (vide = PATH)"], ["subtitles", "Sous-titres incrustés (Shorts)", "bool"],
     ["ai_label", "Mention « généré par IA » incrustée (recommandé)", "bool"], ["ai_label_text", "Texte de la mention"]]],
@@ -463,6 +472,8 @@ async function loadSettings() {
     <div class="row"><button type="button" class="btn" id="labialAuto">Installer maintenant l'animation labiale (LTX-2.3)</button></div>
     <div class="muted" style="font-size:13px">Récupère le workflow officiel « LTX-2.3 : Image Audio to Video », le règle en vertical, le convertit et télécharge ses modèles (≈ 40 Go, reprise possible). Au démarrage, elle se lance toute seule une fois les portraits et les voix terminés, pour ne pas ralentir la synthèse vocale.</div>
     <label class="check"><input type="checkbox" name="labial_auto" ${s.labial_auto ? "checked" : ""}> Installation automatique au démarrage</label></div>
+    <div class="box"><h3>Démarrage</h3>
+      <label class="check"><input type="checkbox" id="autostartBox"> Lancer l'appli à l'ouverture de session Windows (sans ouvrir le navigateur) : après un redémarrage du PC, la vidéo en cours reprend toute seule</label></div>
     <div class="box"><h3>Accélérations</h3>
       <div id="accelInfo" class="muted" style="font-size:13px"></div>
       <div class="row"><button type="button" class="ghost" onclick="installLipsync()">Installer LatentSync maintenant (mode rapide)</button>
@@ -496,6 +507,11 @@ async function loadSettings() {
   $("#wfReset").onclick = async () => { await api("/api/workflows/reset_portrait", {method: "POST", body: {}}); loadSettings(); };
   $("#allPortraits").onclick = async () => { const r = await api("/api/portraits/all", {method: "POST", body: {missing_only: true}}); toast(r.count + " portraits en file"); };
   $("#allVoices").onclick = async () => { await api("/api/voices/all", {method: "POST", body: {}}); toast("Voix manquantes en file"); };
+  api("/api/autostart").then(a => {
+    const b = $("#autostartBox"); b.checked = a.enabled; b.disabled = !a.available;
+    b.onchange = async () => { try { const r = await api("/api/autostart", {method: "POST", body: {enabled: b.checked}});
+      toast(r.enabled ? "L'appli se lancera avec Windows" : "Lancement automatique désactivé"); } catch (e) { toast(e.message, 4000); b.checked = !b.checked; } };
+  });
   Promise.all([api("/api/lipsync/status"), api("/api/sage/status")]).then(([l, g]) => {
     $("#accelInfo").innerHTML = `LatentSync : ${l.ready ? "<span class='ok'>prêt</span> (version " + esc(l.version) + ")" : l.running ? esc(l.step) : "<span class='ko'>non installé</span>"}
       — SageAttention : ${g.enabled ? "<span class='ok'>activé</span>" : g.running ? esc(g.step) : g.error ? "<span class='ko'>" + esc(g.error.slice(0, 200)) + "</span>" : "non installé"}`;

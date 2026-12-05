@@ -140,6 +140,16 @@ Une voix clonée (🧬) n'est **jamais remplacée** par « Recréer toutes les v
 
 Rappel : cloner la voix d'une personne sans son accord, ou faire passer une vidéo générée pour une vraie prise de parole, peut lui nuire et engager ta responsabilité. La mention « générée par IA » reste incrustée dans les vidéos.
 
+## Robustesse : reprise et déblocage automatiques
+
+- **Reprise automatique au démarrage** : les vidéos interrompues (appli fermée, plantage, redémarrage du PC) ou restées en erreur passagère repartent là où elles s'étaient arrêtées (voix, tranches et illustrations déjà faites sont gardées). Les erreurs de configuration restent signalées sans relance.
+- **Nouveaux essais automatiques** : après une erreur passagère, une tâche repart seule au bout d'une minute (2 essais par défaut).
+- **Superviseur anti-blocage** : si une tâche n'avance plus depuis trop longtemps (10 à 40 min selon le type), un rapport de diagnostic est enregistré puis le programme en cause est débloqué (Qwen3-TTS ou LatentSync arrêté, calcul ComfyUI interrompu, ComfyUI relancé si nécessaire) ; la tâche repart par un nouvel essai.
+- **Pas de mise en veille** de Windows tant qu'une tâche est en file ou en cours.
+- **Lancement avec Windows** (Réglages › Démarrage) : après un redémarrage du PC, l'appli repart seule et reprend la vidéo en cours.
+- ffmpeg ne peut plus rester suspendu (délai maximal, aucune attente de saisie).
+- **Journal sur disque** (`data/app.log`) et bouton **Tâches › Rapport de diagnostic** : un fichier qui rassemble réglages, tâches, état de la carte graphique et de ComfyUI, journaux et l'endroit exact où chaque fil de l'appli attend. C'est le fichier à envoyer pour analyser un blocage.
+
 ## Utilisation
 
 - **Influenceurs** : la grille des 60 profils (filtre femmes/hommes/favoris, recherche). Clique sur un profil pour :

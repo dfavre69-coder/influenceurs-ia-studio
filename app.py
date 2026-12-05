@@ -7,14 +7,14 @@ import threading
 import time
 import webbrowser
 
-from flask import Flask, abort, jsonify, request, send_from_directory
+from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 from core import comfy, config, db, jobs, labial, lipsync, llm, sage, seed, voyage
 
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 
 def media_url(rel):
@@ -201,6 +201,35 @@ def comfy_state():
 def comfy_clear():
     comfy.cancel_prompt()           # vide la file et interrompt le calcul en cours
     return jsonify({"ok": True})
+
+
+@app.post("/api/diagnostic")
+def diagnostic():
+    path = jobs.diagnostic_report("demandé depuis l'interface")
+    return jsonify({"ok": True, "file": os.path.basename(path)})
+
+
+@app.get("/api/diagnostic/<name>")
+def diagnostic_file(name):
+    if not name.startswith("diagnostic_") or "/" in name or "\\" in name:
+        abort(404)
+    return send_file(os.path.join(jobs.DIAG_DIR, name), as_attachment=True)
+
+
+@app.get("/api/autostart")
+def autostart_get():
+    from core import autostart
+    return jsonify({"enabled": autostart.enabled(), "available": os.name == "nt"})
+
+
+@app.post("/api/autostart")
+def autostart_set():
+    from core import autostart
+    try:
+        on = autostart.set_enabled(bool(request.get_json(force=True).get("enabled")))
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    return jsonify({"ok": True, "enabled": on})
 
 
 @app.get("/api/gpu")

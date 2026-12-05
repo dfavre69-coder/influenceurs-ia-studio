@@ -10,9 +10,15 @@ SIZES = {"short": (1080, 1920), "long": (1920, 1080)}
 _NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
-def _run(args, cwd=None):
-    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", creationflags=_NOWIN)
+def _run(args, cwd=None, timeout=4 * 3600):
+    """ffmpeg sans jamais attendre de saisie au clavier (-nostdin, stdin fermé) et avec un délai maximal."""
+    if args and "ffmpeg" in os.path.basename(str(args[0])).lower() and "-nostdin" not in args:
+        args = [args[0], "-nostdin"] + list(args[1:])
+    try:
+        p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL, creationflags=_NOWIN, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"ffmpeg bloqué depuis plus de {timeout // 60} min : arrêté.")
     if p.returncode != 0:
         raise RuntimeError("ffmpeg : " + p.stderr[-1200:])
     return p
@@ -20,7 +26,7 @@ def _run(args, cwd=None):
 
 def duration(path):
     p = _run([config.ffprobe_bin(), "-v", "error", "-show_entries", "format=duration",
-              "-of", "default=nw=1:nk=1", path])
+              "-of", "default=nw=1:nk=1", path], timeout=120)
     return float(p.stdout.strip() or 0)
 
 
@@ -29,8 +35,9 @@ def split_audio(path, max_seconds, out_dir):
     total = duration(path)
     if total <= max_seconds + 0.5:
         return [(path, total)]
-    p = subprocess.run([config.ffmpeg_bin(), "-i", path, "-af", "silencedetect=noise=-35dB:d=0.15", "-f", "null", "-"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_NOWIN)
+    p = subprocess.run([config.ffmpeg_bin(), "-nostdin", "-i", path, "-af", "silencedetect=noise=-35dB:d=0.15", "-f",
+                        "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       stdin=subprocess.DEVNULL, creationflags=_NOWIN, timeout=1800)
     starts = [float(x) for x in re.findall(r"silence_start: ([\d\.]+)", p.stderr)]
     ends = [float(x) for x in re.findall(r"silence_end: ([\d\.]+)", p.stderr)]
     mids = [(s + e) / 2 for s, e in zip(starts, ends)]
@@ -155,8 +162,9 @@ def _encoder_args():
     global _nvenc
     if _nvenc is None:
         try:
-            p = subprocess.run([config.ffmpeg_bin(), "-hide_banner", "-encoders"], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", creationflags=_NOWIN)
+            p = subprocess.run([config.ffmpeg_bin(), "-nostdin", "-hide_banner", "-encoders"], capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                               creationflags=_NOWIN, timeout=60)
             _nvenc = "h264_nvenc" in p.stdout
         except Exception:
             _nvenc = False

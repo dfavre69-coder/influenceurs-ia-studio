@@ -85,6 +85,12 @@ DEFAULTS = {
     "ai_label": True,             # mention « Contenu généré par IA » incrustée
     "ai_label_text": "Personnage et vidéo générés par IA",
     "subtitles": True,
+    # --- Robustesse ---
+    "auto_retry": 2,              # nouveaux essais automatiques après une erreur passagère
+    "auto_resume": True,          # au démarrage, reprise des vidéos interrompues là où elles s'étaient arrêtées
+    "prevent_sleep": True,        # Windows : pas de mise en veille pendant un rendu
+    "stall_minutes": {"portrait": 10, "voices": 25, "voice_clone": 15, "video_voice": 25,
+                      "video_anim": 40, "video_lipsync": 25},   # sans aucun avancement -> déblocage
     # --- Démarrage ---
     "auto_portraits_on_first_run": True,
     "port": 7861,

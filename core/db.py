@@ -76,7 +76,7 @@ def init():
     c.commit()
     # colonnes ajoutées par les versions suivantes (base existante conservée)
     for table, col, typ in (("posts", "format", "TEXT DEFAULT 'short'"), ("posts", "description", "TEXT"),
-                            ("posts", "voyage", "TEXT"),
+                            ("posts", "voyage", "TEXT"), ("jobs", "attempts", "INTEGER DEFAULT 0"),
                             ("posts", "chapters", "TEXT"), ("posts", "srt", "TEXT"),
                             ("influencers", "portrait_wide", "TEXT"), ("influencers", "voice_score", "REAL"),
                             ("influencers", "voice_info", "TEXT"), ("influencers", "voice_source", "TEXT"),

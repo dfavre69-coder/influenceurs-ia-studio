@@ -3,6 +3,7 @@ import json
 import os
 import random
 import shutil
+import subprocess
 import threading
 import time
 import traceback
@@ -20,11 +21,24 @@ _cancel = set()
 LOG = []
 
 
+LOG_FILE = os.path.join(config.DATA, "app.log")
+_log_lock = threading.Lock()
+
+
 def log(msg):
+    """Journal en mémoire (interface) ET sur disque (data/app.log, 5 Mo max, l'ancien est gardé en .1)."""
     line = time.strftime("%H:%M:%S ") + str(msg)
     LOG.append(line)
     del LOG[:-300]
     print(line, flush=True)
+    try:
+        with _log_lock:
+            if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 5 * 1024 * 1024:
+                os.replace(LOG_FILE, LOG_FILE + ".1")
+            with open(LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d ") + line + "\n")
+    except OSError:
+        pass
 
 
 def rel(path):
@@ -839,6 +853,23 @@ def reconcile_posts():
     return fixed
 
 
+def auto_resume():
+    """Au démarrage : relance les vidéos interrompues (appli fermée, plantage, redémarrage du PC) ou restées en
+    erreur passagère, à partir de l'étape atteinte. Les erreurs de configuration restent signalées sans relance."""
+    if not config.get("auto_resume"):
+        return 0
+    n = 0
+    for p_ in db.q("SELECT id, status FROM posts WHERE video IS NULL AND status IN ('interrompue','erreur','nouvel essai')"):
+        last = db.q1("SELECT error FROM jobs WHERE post_id=? ORDER BY id DESC LIMIT 1", (p_["id"],))
+        if p_["status"] == "erreur" and last and last.get("error") and _fatal(last["error"]):
+            continue
+        if resume_post(p_["id"]):
+            n += 1
+    if n:
+        log(f"Reprise automatique : {n} vidéo(s) relancée(s) là où elles s'étaient arrêtées.")
+    return n
+
+
 def resume_post(post_id):
     """Reprend une vidéo interrompue ou en erreur à la bonne étape (les segments déjà animés sont gardés)."""
     p_ = db.q1("SELECT * FROM posts WHERE id=?", (post_id,))
@@ -867,6 +898,110 @@ def _wait_queue_empty(limit=300):
     while not comfy.queue_empty() and time.time() - t_wait < limit:
         time.sleep(3)
     time.sleep(5)
+
+
+FATAL_HINTS = ("introuvable", "indique", "consentement", "refusé", "manquants", "format non pris en charge",
+               "n'a presque rien compris", "aucun python", "workflow absent", "format « interface »")
+
+
+def _fatal(e):
+    """Erreur de configuration : inutile de réessayer automatiquement."""
+    m = str(e).lower()
+    return any(h in m for h in FATAL_HINTS)
+
+
+# ---------------------------------------------------------------- superviseur anti-blocage
+DIAG_DIR = os.path.join(config.DATA, "diagnostics")
+_stall_actions = {}
+
+
+def diagnostic_report(reason=""):
+    """Rapport complet pour comprendre un blocage : état des tâches, de ComfyUI, de la carte graphique,
+    journaux, et pile d'exécution de chaque fil de l'appli. Enregistré dans data/diagnostics."""
+    import sys
+    import platform
+    out = [f"Influenceurs IA Studio — rapport de diagnostic {time.strftime('%Y-%m-%d %H:%M:%S')}",
+           f"Motif : {reason or 'demandé depuis l’interface'}",
+           f"Python {sys.version.split()[0]} — {platform.platform()}", ""]
+    cfg = dict(config.load())
+    out.append("== Réglages ==")
+    out += [f"{k} = {v}" for k, v in sorted(cfg.items()) if k not in ("signature_text", "base_prompt", "talk_prompt")]
+    out.append("\n== Tâches (30 dernières) ==")
+    for j in db.q("SELECT id, kind, status, attempts, progress, error, created, updated FROM jobs ORDER BY id DESC LIMIT 30"):
+        age = time.time() - (j["updated"] or 0)
+        out.append(f"#{j['id']} {j['kind']} {j['status']} essais={j.get('attempts') or 0} "
+                   f"(il y a {age / 60:.0f} min) — {j['progress']}" + (f"\n    ERREUR : {j['error'][:600]}" if j["error"] else ""))
+    out.append("\n== Carte graphique ==")
+    try:
+        out.append(subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=15,
+                                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0).stdout[-3000:])
+    except Exception as e:
+        out.append(f"nvidia-smi indisponible : {e}")
+    snap = gpu.snapshot()
+    out.append(f"Instantané : {snap}")
+    out.append("\n== ComfyUI ==")
+    out.append(f"url={config.get('comfy_url')} répond={comfy.is_up(3)} lancé_par_l_appli={comfy.process_alive()} "
+               f"file={comfy.queue_info()} options={config.get('comfy_args')}")
+    out.append(comfy._tail(comfy.LOG_PATH, 80))
+    out.append("\n== Services ==")
+    out.append(f"Qwen3-TTS chargé={tts.is_loaded()} — LatentSync chargé={lipsync.is_loaded()} "
+               f"prêt={lipsync.ready()} — installation LatentSync={lipsync.STATE}")
+    out.append("\n== Journal de l'appli (fin) ==")
+    try:
+        with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+            out.append("".join(f.readlines()[-300:]))
+    except OSError:
+        out.append("\n".join(LOG[-300:]))
+    out.append("\n== Fils d'exécution de l'appli (où chaque fil est en train d'attendre) ==")
+    names = {t.ident: t.name for t in threading.enumerate()}
+    for tid, frame in sys._current_frames().items():
+        out.append(f"--- {names.get(tid, tid)}")
+        out.append("".join(traceback.format_stack(frame)[-8:]))
+    os.makedirs(DIAG_DIR, exist_ok=True)
+    path = os.path.join(DIAG_DIR, f"diagnostic_{time.strftime('%Y%m%d_%H%M%S')}.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(str(x) for x in out))
+    return path
+
+
+def supervisor():
+    """Toutes les 30 s : si la tâche en cours n'a plus avancé depuis trop longtemps, rapport de diagnostic,
+    puis déblocage du programme concerné (la tâche échoue proprement et repart par un nouvel essai)."""
+    while True:
+        time.sleep(30)
+        try:
+            j = db.q1("SELECT * FROM jobs WHERE status='running' ORDER BY updated LIMIT 1")
+            if not j:
+                continue
+            limit = (config.get("stall_minutes") or {}).get(j["kind"], 30) * 60
+            idle = time.time() - (j["updated"] or time.time())
+            if idle < limit:
+                continue
+            n = _stall_actions.get(j["id"], 0)
+            if n and idle < limit + n * 300:          # on laisse 5 min à chaque action pour agir
+                continue
+            _stall_actions[j["id"]] = n + 1
+            res = RESOURCE.get(j["kind"])
+            path = diagnostic_report(f"tâche #{j['id']} ({j['kind']}) sans avancement depuis {idle / 60:.0f} min "
+                                     f"— « {j['progress']} »")
+            log(f"⚠ Tâche #{j['id']} bloquée depuis {idle / 60:.0f} min (« {j['progress']} »). "
+                f"Diagnostic : {os.path.basename(path)}. Déblocage…")
+            set_progress(j["id"], f"Bloquée depuis {idle / 60:.0f} min : déblocage automatique…")
+            if n == 0:
+                comfy.cancel_prompt()                  # calcul ComfyUI en cours interrompu
+                if res == "tts":
+                    tts.kill_leftover(log)             # Qwen3-TTS figé : le fil qui l'attend reçoit une erreur
+                elif res == "lipsync":
+                    lipsync.kill(log)
+            else:                                      # toujours bloqué : on arrête tout ce qui peut retenir le fil
+                tts.kill_leftover(log)
+                lipsync.kill(log)
+                comfy.cancel_prompt()
+                if comfy.process_alive():
+                    comfy.stop()
+                    log("ComfyUI arrêté pour débloquer la tâche (relancé automatiquement ensuite).")
+        except Exception as e:
+            log(f"Superviseur : {e}")
 
 
 def _check_cancel(jid):
@@ -929,6 +1064,18 @@ def worker():
             log(f"{e} — nouvelle tentative dans 30 s")
             _comfy_wait_until = time.time() + 30
         except Exception as e:
+            attempts = (job.get("attempts") or 0) + 1
+            if attempts <= config.get("auto_retry") and not _fatal(e):
+                db.x("UPDATE jobs SET status='queued', attempts=?, error=?, progress=?, updated=? WHERE id=?",
+                     (attempts, str(e)[:2000], f"Nouvel essai automatique dans 1 min ({attempts}/{config.get('auto_retry')})",
+                      time.time(), job["id"]))
+                _job_wait[job["id"]] = time.time() + 60
+                if job.get("post_id"):
+                    db.update_post(job["post_id"], status="nouvel essai")
+                log(f"Tâche #{job['id']} : {str(e)[:300]} — nouvel essai automatique dans 1 min "
+                    f"({attempts}/{config.get('auto_retry')}).")
+                log(traceback.format_exc()[-1200:])
+                continue
             db.x("UPDATE jobs SET status='error', error=?, progress='Erreur', updated=? WHERE id=?",
                  (str(e)[:2000], time.time(), job["id"]))
             if job.get("post_id"):
@@ -937,8 +1084,36 @@ def worker():
             log(traceback.format_exc()[-1500:])
 
 
+def keep_awake():
+    """Windows : empêche la mise en veille tant qu'une tâche est en file ou en cours (rendu long sur un PC
+    cloud comme Shadow, qui se met en veille quand il est inactif)."""
+    if os.name != "nt":
+        return
+    import ctypes
+    ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_AWAYMODE_REQUIRED = 0x80000000, 0x00000001, 0x00000040
+    awake = False
+    while True:
+        try:
+            busy = db.q1("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','running')")["n"] > 0
+            if busy and config.get("prevent_sleep"):
+                ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED)
+                if not awake:
+                    log("Rendu en cours : mise en veille de Windows bloquée jusqu'à la fin des tâches.")
+                awake = True
+            elif awake:
+                ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+                log("Plus aucune tâche : mise en veille de Windows de nouveau autorisée.")
+                awake = False
+        except Exception:
+            pass
+        time.sleep(30)
+
+
 def start():
+    threading.Thread(target=supervisor, daemon=True, name="superviseur").start()
+    threading.Thread(target=keep_awake, daemon=True, name="anti-veille").start()
     reconcile_posts()
+    auto_resume()
     tts.kill_leftover(log)
     labial.upgrade_size_tokens(log)
     migrate_queue()
