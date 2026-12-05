@@ -7,7 +7,7 @@ import threading
 import time
 import traceback
 
-from . import comfy, config, db, gpu, labial, lipsync, llm, seed, tts, video
+from . import comfy, config, db, gpu, labial, lipsync, llm, seed, tts, video, voyage
 
 _wake = threading.Event()
 _comfy_wait_until = 0.0
@@ -309,6 +309,9 @@ def do_video_voice(job):
         _check_talk_models()      # avant tout travail, pour ne pas refaire la voix à chaque tentative
 
     fmt = post.get("format") or "short"
+    vy = post.get("voyage") if isinstance(post.get("voyage"), dict) else None
+    if vy and not (post.get("topic") or "").strip() and not post["script"]:
+        post["topic"] = f"Je me suis téléporté(e) à {vy['place']}, en {vy['era']} : je te fais visiter !"
     engine = "Claude" if llm.engine() == "claude" else "Ollama"
     scene, titles, meta, brolls = params.get("scene", ""), [], {}, []
     t0 = time.time()
@@ -317,14 +320,14 @@ def do_video_voice(job):
             sections = llm.split_long_text(post["script"])
             set_progress(jid, f"Titre, description et chapitres ({engine})…")
             try:
-                meta = llm.describe_long_text(inf, sections)
+                meta = llm.describe_long_text(inf, sections, vy)
                 titles = list(meta.get("section_titles") or [])
                 brolls = list(meta.get("broll") or [])
             except Exception as e:
                 log(f"Description automatique impossible ({e}) : vidéo sans chapitres.")
         else:
             set_progress(jid, f"Écriture du script long ({engine})…")
-            meta = llm.write_long_script(inf, post["topic"], params.get("minutes"), params.get("extra", ""))
+            meta = llm.write_long_script(inf, post["topic"], params.get("minutes"), params.get("extra", ""), vy)
             sections = [x["text"] for x in meta["sections"]]
             titles = [x.get("title", "") for x in meta["sections"]]
             brolls = [x.get("broll") or [] for x in meta["sections"]]
@@ -334,7 +337,7 @@ def do_video_voice(job):
         script, sections = post["script"], None
         if not script:
             set_progress(jid, f"Écriture du script ({engine})…")
-            meta = llm.write_script(inf, post["topic"], params.get("seconds"), params.get("extra", ""))
+            meta = llm.write_script(inf, post["topic"], params.get("seconds"), params.get("extra", ""), vy)
             script, scene = meta["script"], meta.get("scene", "")
     if meta:
         log(f"Texte préparé par {llm.LAST_ENGINE['name']} en {time.time() - t0:.0f} s")
@@ -405,8 +408,11 @@ def _plan(segs, fmt, timing, post, inf):
             k = used.get(sec, 0)
             used[sec] = k + 1
             title = titles[sec] if sec < len(titles) and titles[sec] else (post.get("topic") or "")
-            item["prompt"] = options[k % len(options)] if options else \
-                f"{title}, illustration of the topic for a {inf['niche']} YouTube video"
+            vy = post.get("voyage") if isinstance(post.get("voyage"), dict) else None
+            item["prompt"] = options[k % len(options)] if options else (
+                f"{vy['scene']}, {title}" if vy else f"{title}, illustration of the topic for a {inf['niche']} YouTube video")
+            if vy:
+                item["prompt"] += f", ultra realistic historical scene, {vy['place']} in {vy['era']}, period-accurate, nothing modern"
         plan.append(item)
         t += secs
     return plan
@@ -481,13 +487,16 @@ def _broll_clip(plan, i, work, fmt):
     return out
 
 
-def _base_clip(inf, fmt, portrait, jid, tw, th):
+def _base_clip(inf, fmt, portrait, jid, tw, th, store=None):
     """Clip de base de l'influenceur (mode rapide) : ~10 s de mouvements naturels, bouche fermée, créé une fois
     par format avec LTX à partir du portrait, puis joué en aller-retour. LatentSync n'anime ensuite que la bouche."""
     key = "base_clip_wide" if fmt == "long" else "base_clip"
-    if inf.get(key) and os.path.exists(absmedia(inf[key])):
+    if store:
+        if os.path.exists(store):
+            return store
+    elif inf.get(key) and os.path.exists(absmedia(inf[key])):
         return absmedia(inf[key])
-    d = config.influencer_dir(inf["id"])
+    d = os.path.dirname(store) if store else config.influencer_dir(inf["id"])
     secs = float(config.get("base_seconds"))
     sil = video.silence(secs, os.path.join(d, "silence_base.wav"))
     before_comfy("ltx")
@@ -503,8 +512,9 @@ def _base_clip(inf, fmt, portrait, jid, tw, th):
     if not item:
         raise RuntimeError("Le clip de base n'a pas été produit.")
     raw = comfy.download(item, os.path.join(d, f"base_{fmt}_{int(time.time())}" + os.path.splitext(item["filename"])[1]))
-    pp = video.pingpong(raw, os.path.splitext(raw)[0] + "_boucle.mp4")
-    db.update_influencer(inf["id"], **{key: rel(pp)})
+    pp = video.pingpong(raw, store or os.path.splitext(raw)[0] + "_boucle.mp4")
+    if not store:
+        db.update_influencer(inf["id"], **{key: rel(pp)})
     log(f"Clip de base créé pour {inf['name']} ({fmt}).")
     return pp
 
@@ -521,7 +531,9 @@ def do_video_lipsync(job):
     with open(os.path.join(work, "plan.json"), "r", encoding="utf-8") as f:
         plan = json.load(f)
     db.update_post(post["id"], status="lèvres")
-    base = absmedia(inf["base_clip_wide" if fmt == "long" else "base_clip"])
+    vbase = os.path.join(work, "voyage_base_boucle.mp4")
+    base = vbase if isinstance(post.get("voyage"), dict) and os.path.exists(vbase) else \
+        absmedia(inf["base_clip_wide" if fmt == "long" else "base_clip"])
     loop_len = video.duration(base)
     faces = [i for i, it in enumerate(plan) if it["kind"] == "face"]
     t0 = time.time()
@@ -580,6 +592,12 @@ def do_video_anim(job):
         inf = db.q1("SELECT * FROM influencers WHERE id=?", (inf["id"],))
     portrait = absmedia(inf[key])
     tw, th = (int(x) for x in config.get("talk_long_size" if fmt == "long" else "talk_short_size").lower().split("x"))
+    vy = post.get("voyage") if isinstance(post.get("voyage"), dict) else None
+    if vy:   # voyage dans le temps : l'influenceur (même visage) en costume, dans le décor de l'époque
+        os.makedirs(work, exist_ok=True)
+        before_comfy("klein")
+        portrait = voyage.make_scene(portrait, os.path.join(work, "voyage_scene.png"), vy,
+                                     lambda m: set_progress(jid, m), log)
 
     clips, durs = [], []
     if mode == "talk":
@@ -615,7 +633,8 @@ def do_video_anim(job):
                 json.dump(manifest, f)
         plan = _broll_images(plan, work, fmt, jid)
         if engine == "rapide":
-            _base_clip(inf, fmt, portrait, jid, tw, th)
+            _base_clip(inf, fmt, portrait, jid, tw, th,
+                       store=os.path.join(work, "voyage_base_boucle.mp4") if vy else None)
             db.update_post(post["id"], status="lèvres en file")
             add("video_lipsync", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 2, params=params)
             return

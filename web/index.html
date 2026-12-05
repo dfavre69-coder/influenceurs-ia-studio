@@ -13,6 +13,7 @@
     <button data-view="grid" class="active">Influenceurs</button>
     <button data-view="feed">Shorts 9:16</button>
     <button data-view="long">Vidéos longues 16:9</button>
+    <button data-view="voyage">⏳ Voyages dans le temps</button>
     <button data-view="jobs">Tâches <span id="jobBadge" class="badge hidden"></span></button>
     <button data-view="settings">Réglages</button>
   </nav>
@@ -69,6 +70,29 @@
         <span class="muted" style="font-size:13px;align-self:center">L'animation labiale prend du temps : compte plusieurs minutes de calcul par minute de vidéo.</span></div>
     </div>
     <div id="longFeed" class="longfeed"></div>
+  </section>
+
+  <!-- VOYAGES DANS LE TEMPS -->
+  <section id="view-voyage" class="view hidden">
+    <div class="box">
+      <h3>⏳ Voyages dans le temps</h3>
+      <div class="muted" style="font-size:13px">L'influenceur se filme dans une autre époque : même visage, costume et décor historiques ultra réalistes (FLUX.2 Klein), récit fidèle à l'histoire écrit par Claude.</div>
+      <div class="row" style="align-items:flex-end">
+        <div style="flex:2"><label>Influenceur</label><select id="tInf"></select></div>
+        <div class="seg" id="tFmt"><button type="button" data-f="short" class="on">Short 9:16</button><button type="button" data-f="long">Vidéo longue 16:9</button></div>
+        <div style="flex:1" id="tMinBox" class="hidden"><label>Durée</label>
+          <select id="tMin"><option value="2">2 min</option><option value="3" selected>3 min</option><option value="5">5 min</option><option value="8">8 min</option><option value="10">10 min</option></select></div>
+      </div>
+    </div>
+    <div id="tPresets" class="voygrid"></div>
+    <div class="box" style="margin-top:14px">
+      <h3>Destination de ton choix</h3>
+      <div class="row"><div style="flex:1"><label>Époque</label><input id="tEra" placeholder="Ex. : 1515, année de Marignan"></div>
+        <div style="flex:2"><label>Lieu</label><input id="tPlace" placeholder="Ex. : château d'Amboise, cour d'honneur"></div></div>
+      <label>Angle ou sujet (facultatif)</label><input id="tTopic" placeholder="Ex. : une journée dans la peau d'un artisan">
+      <div class="row"><button class="btn" id="tGoFree">Partir dans cette époque</button>
+        <label class="check" style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" id="tPrev" style="width:auto"> Aperçu rapide</label></div>
+    </div>
   </section>
 
   <!-- TÂCHES -->

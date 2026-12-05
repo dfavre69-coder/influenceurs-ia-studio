@@ -40,6 +40,8 @@ DEFAULTS = {
     "base_prompt": ("A young content creator looks into the camera, calm and attentive, with natural subtle head "
                     "movements, blinking, a slight friendly smile, mouth closed, photorealistic, static camera, "
                     "smartphone vlog framing"),
+    # --- Voyages dans le temps ---
+    "voyage_edit_model": "4b",    # FLUX.2 Klein 4B (Apache 2.0, usage commercial) ou 9b (licence non commerciale)
     # --- Plans d'illustration (vidéos longues) ---
     "broll_ratio": 35,            # % de tranches remplacées par une illustration (0 = aucune)
     "broll_shorts": False,        # aussi dans les Shorts

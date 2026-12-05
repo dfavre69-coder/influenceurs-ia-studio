@@ -126,7 +126,23 @@ def uses_gpu():
     return engine() == "ollama"
 
 
-def write_script(inf, topic, seconds=None, extra=""):
+def voyage_context(v):
+    """Consignes du « voyage dans le temps » ajoutées aux prompts d'écriture."""
+    if not v:
+        return ""
+    return f"""
+VOYAGE DANS LE TEMPS (fiction assumée) : le personnage s'est « téléporté » et se filme en direct depuis
+{v['place']}, en {v['era']}. Il décrit ce qu'il voit autour de lui (architecture, rues, vêtements, bruits, odeurs,
+métiers, prix, habitudes), s'étonne, compare avec aujourd'hui avec humour, et glisse des faits historiques.
+Exactitude historique OBLIGATOIRE : uniquement des faits établis et vérifiables, aucun anachronisme (pas d'objet,
+de mot ou d'événement qui n'existe pas encore à cette date) ; en cas de doute sur un détail, ne pas l'inventer.
+Les sujets graves de l'époque sont évoqués avec respect, sans les tourner en dérision.
+Les descriptions d'images demandées (scene, broll) doivent montrer {v['place']} en {v['era']} de façon fidèle :
+architecture, vêtements et objets d'époque, sans rien de moderne.
+"""
+
+
+def write_script(inf, topic, seconds=None, extra="", voyage=None):
     seconds = seconds or config.get("script_seconds")
     words = int(seconds * 2.4)  # ~2,4 mots/seconde en français parlé
     p = inf["persona"]
@@ -137,7 +153,7 @@ Personnalité : {p.get('personality')}. Façon de parler : {p.get('speech_style'
 Phrase signature (à placer à la fin) : « {p.get('catchphrase')} »
 Sujet de la vidéo : {topic or 'choisis un sujet accrocheur dans son thème'}
 {('Consignes supplémentaires : ' + extra) if extra else ''}
-
+{voyage_context(voyage)}
 Règles :
 - Texte PARLÉ, en français naturel, tutoiement, à la première personne. Environ {words} mots ({seconds} secondes).
 - Première phrase = accroche forte (moins de 12 mots).
@@ -168,7 +184,7 @@ def suggest_topics(inf, n=5):
 
 
 # ---------------------------------------------------------------- vidéos longues (16:9)
-def write_long_script(inf, topic, minutes=None, extra=""):
+def write_long_script(inf, topic, minutes=None, extra="", voyage=None):
     """Script long découpé en parties titrées (deviennent les chapitres YouTube)."""
     minutes = minutes or config.get("long_minutes")
     words = int(minutes * 145)
@@ -182,7 +198,7 @@ Personnalité : {p.get('personality')}. Façon de parler : {p.get('speech_style'
 Phrase signature (à placer à la toute fin) : « {p.get('catchphrase')} »
 Sujet : {topic or 'choisis un sujet riche et utile dans son thème'}
 {('Consignes supplémentaires : ' + extra) if extra else ''}
-
+{voyage_context(voyage)}
 Règles :
 - Texte PARLÉ, français naturel, tutoiement, première personne. Environ {words} mots au total ({minutes} minutes).
 - {n_sections} parties environ : une introduction avec une accroche forte et l'annonce du programme,
@@ -226,13 +242,13 @@ def split_long_text(text, target_words=300, max_sections=15):
     return sections
 
 
-def describe_long_text(inf, sections):
+def describe_long_text(inf, sections, voyage=None):
     """Titre, description et titres de chapitres pour un texte fourni (le texte n'est pas modifié)."""
     extraits = "\n".join(f"Partie {i + 1} : {s[:400]}" for i, s in enumerate(sections))
     data = _ask(f"""Voici le texte d'une vidéo YouTube longue de {inf['name']} (influenceur virtuel, thème {inf['niche']}),
 découpé en {len(sections)} parties (début de chaque partie) :
 {extraits}
-
+{voyage_context(voyage)}
 Réponds UNIQUEMENT en JSON :
 {{"title": "titre YouTube accrocheur (moins de 70 caractères)", "description": "description de 2 à 4 phrases",
   "hashtags": ["#..."], "section_titles": ["titre court de chaque partie, dans l'ordre ({len(sections)} titres)"],

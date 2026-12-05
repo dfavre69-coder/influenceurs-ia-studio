@@ -9,12 +9,12 @@ import webbrowser
 
 from flask import Flask, abort, jsonify, request, send_from_directory
 
-from core import comfy, config, db, jobs, labial, lipsync, llm, sage, seed
+from core import comfy, config, db, jobs, labial, lipsync, llm, sage, seed, voyage
 
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "2.0.3"
+VERSION = "2.1.0"
 
 
 def media_url(rel):
@@ -416,10 +416,17 @@ def create_post():
     iid = int(d["influencer_id"])
     fmt = "long" if d.get("format") == "long" else "short"
     script = (d.get("script") or "").strip() or None
-    if fmt == "long" and not script and not (d.get("topic") or "").strip():
+    if fmt == "long" and not script and not (d.get("topic") or "").strip() and not d.get("voyage"):
         return jsonify({"ok": False, "error": "Indique un sujet ou colle un texte."}), 400
-    pid = db.x("INSERT INTO posts (influencer_id, topic, script, status, format, created) VALUES (?,?,?,?,?,?)",
-               (iid, d.get("topic", ""), script, "en file", fmt, time.time()))
+    vy = None
+    if d.get("voyage"):
+        try:
+            vy = voyage.resolve(d["voyage"])
+        except ValueError as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
+    pid = db.x("INSERT INTO posts (influencer_id, topic, script, status, format, voyage, created) VALUES (?,?,?,?,?,?,?)",
+               (iid, d.get("topic", ""), script, "en file", fmt, json.dumps(vy, ensure_ascii=False) if vy else None,
+                time.time()))
     jid = jobs.add("video_voice", influencer_id=iid, post_id=pid, priority=jobs.PRIO_VIDEO,
                    params={"seconds": int(d.get("seconds") or config.get("script_seconds")),
                            "minutes": float(d.get("minutes") or config.get("long_minutes")),
@@ -431,6 +438,11 @@ def create_post():
 def resume_post(pid):
     jid = jobs.resume_post(pid)
     return jsonify({"ok": bool(jid), "job": jid})
+
+
+@app.get("/api/voyages")
+def voyages_list():
+    return jsonify({"presets": voyage.presets_public(), "model": config.get("voyage_edit_model")})
 
 
 @app.get("/api/posts")

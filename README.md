@@ -103,6 +103,18 @@ L'appli génère au premier besoin un **portrait 16:9** de l'influenceur (même 
 
 L'animation labiale est le poste le plus long : compte plusieurs minutes de calcul par minute de vidéo. La case « Aperçu rapide » produit une version sans animation labiale en quelques secondes.
 
+## ⏳ Voyages dans le temps
+
+Onglet **Voyages dans le temps** : l'influenceur se filme dans une autre époque, comme s'il s'y était téléporté.
+
+- **13 destinations prêtes** : Rome antique (80), pyramides de Gizeh, Pompéi (78), Carcassonne (1250), Florence (1504), Versailles (1685), Paris (juillet 1789), Londres victorien (1888), Exposition universelle de Paris (1889), Lyon Belle Époque (1900), New York (1925), Kyoto d'Edo (1800), lancement d'Apollo 11 (1969) — ou **une destination libre** (époque + lieu).
+- Format **Short 9:16** ou **vidéo longue 16:9** (chapitres et plans d'illustration d'époque).
+- **Mise en scène** : FLUX.2 Klein retouche le portrait de l'influenceur — **même visage**, costume et décor historiques ultra réalistes. Cette image sert de point de départ à l'animation (mode rapide : un clip de base propre à chaque voyage).
+- **Récit** écrit par Claude : ce que le personnage voit, entend, sent ; faits historiques établis uniquement, aucun anachronisme ; sujets graves traités avec respect.
+- Modèle de mise en scène : **FLUX.2 Klein 4B** par défaut (licence **Apache 2.0**, usage commercial autorisé, partage son encodeur avec Z-Image) ; **9B** en option (meilleur rendu, mais licence FLUX **non commerciale** : pas de vidéos monétisées). Téléchargement automatique au premier voyage (~4 Go pour la 4B).
+
+Comme toujours, la mention « générée par IA » reste incrustée : un voyage dans le temps est une fiction, à présenter comme telle.
+
 ## Qualité des voix (automatique)
 
 La création de voix par description est aléatoire : la même description peut donner une voix réussie ou ratée. L'appli ne garde donc pas le premier essai :

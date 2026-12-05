@@ -76,6 +76,7 @@ def init():
     c.commit()
     # colonnes ajoutées par les versions suivantes (base existante conservée)
     for table, col, typ in (("posts", "format", "TEXT DEFAULT 'short'"), ("posts", "description", "TEXT"),
+                            ("posts", "voyage", "TEXT"),
                             ("posts", "chapters", "TEXT"), ("posts", "srt", "TEXT"),
                             ("influencers", "portrait_wide", "TEXT"), ("influencers", "voice_score", "REAL"),
                             ("influencers", "voice_info", "TEXT"), ("influencers", "voice_source", "TEXT"),
@@ -94,7 +95,7 @@ def row_to_dict(r):
     if r is None:
         return None
     d = dict(r)
-    for k in ("persona", "appearance", "params", "chapters", "voice_info"):
+    for k in ("persona", "appearance", "params", "chapters", "voice_info", "voyage"):
         if k in d and isinstance(d[k], str) and d[k]:
             try:
                 d[k] = json.loads(d[k])

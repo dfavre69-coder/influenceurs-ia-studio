@@ -24,7 +24,7 @@ function show(v) {
   $$("nav button").forEach(b => b.classList.toggle("active", b.dataset.view === v));
   $$(".view").forEach(s => s.classList.add("hidden"));
   $("#view-" + v).classList.remove("hidden");
-  ({grid: loadGrid, feed: loadFeed, long: loadLong, jobs: loadJobs, settings: loadSettings})[v]();
+  ({grid: loadGrid, feed: loadFeed, long: loadLong, voyage: loadVoyage, jobs: loadJobs, settings: loadSettings})[v]();
 }
 
 // ------------------------------------------------------------ statut
@@ -267,7 +267,7 @@ async function loadFeed() {
   $("#feed").innerHTML = posts.map(p => `
     <div class="fitem">
       <div class="fh"><div class="av" style="${p.portrait_url ? `background-image:url('${p.portrait_url}')` : ""}"></div>
-        <div><b>${esc(p.name)}</b><div class="muted" style="font-size:12px">@${esc(p.handle)}</div></div></div>
+        <div><b>${esc(p.name)}</b>${p.voyage ? `<span class="vbadge">⏳ ${esc(p.voyage.label)}</span>` : ""}<div class="muted" style="font-size:12px">@${esc(p.handle)}</div></div></div>
       <video src="${p.video_url}" controls preload="metadata"></video>
       <div class="cap" style="margin-top:8px">${esc(p.caption || p.topic || "")} <span class="tags">${esc(p.hashtags || "")}</span>
         ${p.description ? `<div class="row"><button class="ghost" data-copy="${p.id}">Copier la description</button><a class="ghost" href="${p.video_url}" download>Télécharger</a></div>` : ""}</div>
@@ -325,7 +325,7 @@ async function loadLong() {
            ${p.job && p.job.error ? `<div style="font-size:11px;color:var(--err);max-height:70px;overflow:auto">${esc(p.job.error.slice(0, 300))}</div>` : ""}
            ${["erreur", "interrompue"].includes(p.status) ? `<button class="btn" data-resume="${p.id}">Reprendre</button>` : ""}
          </div>`}
-      <div class="body"><h4>${esc(p.topic || "Vidéo longue")}</h4>
+      <div class="body"><h4>${esc(p.topic || "Vidéo longue")}${p.voyage ? `<span class="vbadge">⏳ ${esc(p.voyage.label)}</span>` : ""}</h4>
         <div class="muted" style="font-size:12px">${esc(p.name)} · @${esc(p.handle)} · <span class="pill ${esc(p.status)}">${esc(p.status)}</span></div>
         ${p.description ? `<div class="desc">${esc(p.description)}</div>` : ""}
         <div class="row">${p.description ? `<button class="ghost" data-copy="${p.id}">Copier la description</button>` : ""}
@@ -337,6 +337,35 @@ async function loadLong() {
   bindCopy(posts);
   $$("[data-resume]").forEach(b => b.onclick = async () => { await api(`/api/posts/${b.dataset.resume}/resume`, {method: "POST", body: {}}); toast("Reprise en file (les segments déjà animés sont gardés)"); state.longSig = null; loadLong(); });
   $$("[data-ldel]").forEach(b => b.onclick = async () => { if (confirm("Supprimer cette vidéo ?")) { await api("/api/posts/" + b.dataset.ldel, {method: "DELETE"}); state.longSig = null; loadLong(); } });
+}
+
+// ------------------------------------------------------------ voyages dans le temps
+let tFmt = "short", tLoaded = false;
+$$("#tFmt button").forEach(b => b.onclick = () => {
+  $$("#tFmt button").forEach(x => x.classList.remove("on")); b.classList.add("on"); tFmt = b.dataset.f;
+  $("#tMinBox").classList.toggle("hidden", tFmt !== "long");
+});
+async function startVoyage(voy, topic) {
+  const body = {influencer_id: +$("#tInf").value, format: tFmt, voyage: voy, topic: topic || "",
+                minutes: +$("#tMin").value, preview: $("#tPrev").checked};
+  try { await api("/api/posts", {method: "POST", body}); toast("Voyage en file — la vidéo apparaîtra dans " + (tFmt === "long" ? "Vidéos longues" : "Shorts")); }
+  catch (e) { toast(e.message, 4000); }
+}
+async function loadVoyage() {
+  if (tLoaded) return;
+  const [infs, v] = await Promise.all([api("/api/influencers"), api("/api/voyages")]);
+  $("#tInf").innerHTML = infs.map(i => `<option value="${i.id}">${esc(i.name)} — ${esc(i.niche)}</option>`).join("");
+  $("#tPresets").innerHTML = v.presets.map(p => `<div class="voycard" data-k="${p.key}"><div class="era">${esc(p.era)}</div>
+    <div class="lab">${esc(p.label)}</div><div class="pl">${esc(p.place)}</div></div>`).join("");
+  $$("#tPresets .voycard").forEach(c => c.onclick = () => {
+    const p = v.presets.find(x => x.key === c.dataset.k);
+    if (confirm(`Envoyer ${$("#tInf").selectedOptions[0].text.split(" — ")[0]} à ${p.place}, ${p.era} ?`)) startVoyage(p.key, $("#tTopic").value);
+  });
+  $("#tGoFree").onclick = () => {
+    if (!$("#tEra").value.trim() || !$("#tPlace").value.trim()) return toast("Indique une époque et un lieu");
+    startVoyage({era: $("#tEra").value, place: $("#tPlace").value}, $("#tTopic").value);
+  };
+  tLoaded = true;
 }
 
 // ------------------------------------------------------------ tâches
@@ -407,6 +436,7 @@ const FIELDS = [
     ["ollama_url", "Adresse d'Ollama (secours)"], ["ollama_model", "Modèle Ollama", "model"], ["script_seconds", "Durée par défaut (s)", "int"]]],
   ["Vidéos longues 16:9", [["long_minutes", "Durée visée par défaut (min)", "int"], ["talk_long_size", "Taille d'animation (largeur x hauteur)"],
     ["long_subtitles", "Sous-titres incrustés (un .srt est toujours fourni)", "bool"], ["long_jumpcut_zoom", "Léger zoom alterné à chaque raccord", "bool"]]],
+  ["Voyages dans le temps", [["voyage_edit_model", "Modèle de mise en scène : 4b = FLUX.2 Klein 4B (Apache 2.0, usage commercial autorisé) ; 9b = meilleur rendu mais licence NON commerciale (pas de vidéos monétisées)", "sel:4b|9b"]]],
   ["Descriptions", [["signature", "Ajouter la mention de l'outil aux descriptions", "bool"], ["signature_text", "Texte de la mention", "text"]]],
   ["Montage", [["ffmpeg", "Chemin de ffmpeg (vide = PATH)"], ["subtitles", "Sous-titres incrustés (Shorts)", "bool"],
     ["ai_label", "Mention « généré par IA » incrustée (recommandé)", "bool"], ["ai_label_text", "Texte de la mention"]]],
