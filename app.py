@@ -14,7 +14,7 @@ from core import comfy, config, db, faces, hardware, jobs, labial, lipsync, llm,
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "2.8.1"
+VERSION = "2.8.5"
 
 
 def media_url(rel):
