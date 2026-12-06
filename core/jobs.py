@@ -8,7 +8,7 @@ import threading
 import time
 import traceback
 
-from . import comfy, config, db, gpu, labial, lipsync, llm, seed, tts, video, voyage
+from . import comfy, config, db, gpu, hardware, labial, lipsync, llm, seed, tts, video, voyage
 
 _wake = threading.Event()
 _comfy_wait_until = 0.0
@@ -295,12 +295,31 @@ def improve_weak_voices():
     return len(ids)
 
 
+def ltx_ready():
+    """Le workflow de parole LTX-2.3 et tous ses modèles sont-ils là ?"""
+    return os.path.exists(config.workflow_path(config.get("workflow_talk"))) and not labial.missing_models()
+
+
+def _needs_ltx():
+    """LTX est-il nécessaire ? Non en mode rapide avec un clip de base « photo » (petites cartes graphiques),
+    ni en « auto » tant que LTX n'est pas installé (le clip de base se fait alors depuis la photo)."""
+    if config.get("talk_engine") != "rapide":
+        return True
+    # « auto » : LTX sera utilisé s'il est prêt, sinon la photo — jamais bloquant
+    return config.get("base_engine") not in ("photo", "auto")
+
+
 def _talk_mode(params):
-    talk_wf = config.workflow_path(config.get("workflow_talk"))
-    return "talk" if os.path.exists(talk_wf) and not params.get("preview") else "preview"
+    if params.get("preview"):
+        return "preview"
+    if os.path.exists(config.workflow_path(config.get("workflow_talk"))):
+        return "talk"
+    return "talk" if not _needs_ltx() else "preview"
 
 
 def _check_talk_models():
+    if not _needs_ltx():
+        return
     missing = labial.missing_models()
     if missing:
         if labial.STATE["running"]:
@@ -525,6 +544,36 @@ def _base_clip(inf, fmt, portrait, jid, tw, th, store=None):
         return absmedia(inf[key])
     d = os.path.dirname(store) if store else config.influencer_dir(inf["id"])
     secs = float(config.get("base_seconds"))
+    be = config.get("base_engine")
+    if be == "photo" or (be == "auto" and not ltx_ready()):
+        pp = _photo_base(inf, fmt, portrait, jid, tw, th, d, secs, store)
+    else:
+        try:
+            pp = _ltx_base(inf, fmt, portrait, jid, tw, th, d, secs, store)
+        except (InterruptedError, comfy.Unavailable):
+            raise
+        except Exception as e:
+            if be != "auto":
+                raise
+            log(f"Clip de base LTX impossible ({str(e)[:200]}) → photo animée à la place.")
+            pp = _photo_base(inf, fmt, portrait, jid, tw, th, d, secs, store)
+    if not store:
+        key = "base_clip_wide" if fmt == "long" else "base_clip"
+        db.update_influencer(inf["id"], **{key: rel(pp)})
+    return pp
+
+
+def _photo_base(inf, fmt, portrait, jid, tw, th, d, secs, store):
+    """Clip de base sans LTX : la photo avec un mouvement de caméra très lent (léger zoom et dérive).
+    LatentSync anime ensuite la bouche. Quelques secondes de calcul, aucune VRAM."""
+    set_progress(jid, "Clip de base de l'influenceur (photo animée)…")
+    raw = video.photo_motion(portrait, secs, os.path.join(d, f"base_{fmt}_photo_{int(time.time())}.mp4"), tw, th)
+    pp = video.pingpong(raw, store or os.path.splitext(raw)[0] + "_boucle.mp4")
+    log(f"Clip de base créé pour {inf['name']} ({fmt}, photo animée).")
+    return pp
+
+
+def _ltx_base(inf, fmt, portrait, jid, tw, th, d, secs, store):
     sil = video.silence(secs, os.path.join(d, "silence_base.wav"))
     before_comfy("ltx")
     wf0 = comfy.load_workflow(config.get("workflow_talk"))
@@ -540,9 +589,7 @@ def _base_clip(inf, fmt, portrait, jid, tw, th, store=None):
         raise RuntimeError("Le clip de base n'a pas été produit.")
     raw = comfy.download(item, os.path.join(d, f"base_{fmt}_{int(time.time())}" + os.path.splitext(item["filename"])[1]))
     pp = video.pingpong(raw, store or os.path.splitext(raw)[0] + "_boucle.mp4")
-    if not store:
-        db.update_influencer(inf["id"], **{key: rel(pp)})
-    log(f"Clip de base créé pour {inf['name']} ({fmt}).")
+    log(f"Clip de base créé pour {inf['name']} ({fmt}, LTX).")
     return pp
 
 
@@ -649,6 +696,9 @@ def do_video_anim(job):
     clips, durs = [], []
     if mode == "talk":
         engine = _engine(jid)
+        if engine == "complet" and not ltx_ready():
+            raise RuntimeError("LatentSync (mode rapide) n'est pas disponible et LTX-2.3 (mode complet) n'est pas "
+                               "installé : installe LatentSync dans Réglages › Accélérations, puis « Reprendre ».")
         seg_max = config.get("lipsync_segment_s") if engine == "rapide" else config.get("talk_max_seconds")
         if fmt == "long" and config.get("broll_ratio") > 0:
             seg_max = min(seg_max, 15)          # tranches courtes : rythme des plans d'illustration
@@ -658,7 +708,7 @@ def do_video_anim(job):
             json.dump(plan, f, ensure_ascii=False)
         n_broll = sum(1 for it in plan if it["kind"] == "broll")
         log(f"Vidéo #{post['id']} : mode {engine}, {len(plan)} tranche(s) dont {n_broll} plan(s) d'illustration.")
-        wf0 = comfy.load_workflow(config.get("workflow_talk"))
+        wf0 = comfy.load_workflow(config.get("workflow_talk")) if engine == "complet" else None
         scene = params.get("scene", "")
         prompt = config.get("talk_prompt") + (". " + scene if scene else "")
         fps = config.get("talk_fps")
@@ -964,6 +1014,13 @@ def diagnostic_report(reason=""):
            f"Motif : {reason or 'demandé depuis l’interface'}",
            f"Python {sys.version.split()[0]} — {platform.platform()}", ""]
     cfg = dict(config.load())
+    try:
+        hw = hardware.detect()
+        out.append(f"Matériel : {hw.get('gpu')} — {(hw.get('vram_mb') or 0) / 1024:.1f} Go de VRAM, "
+                   f"{(hw.get('ram_mb') or 0) / 1024:.1f} Go de RAM, capacité CUDA {hw.get('cc')} ; "
+                   f"profil suggéré {hardware.pick(hw)}, appliqué {cfg.get('hw_profile') or '—'}\n")
+    except Exception:
+        pass
     out.append("== Réglages ==")
     out += [f"{k} = {v}" for k, v in sorted(cfg.items()) if k not in ("signature_text", "base_prompt", "talk_prompt")]
     out.append("\n== Tâches (30 dernières) ==")

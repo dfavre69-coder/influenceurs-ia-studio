@@ -36,7 +36,7 @@ DEPS = ["diffusers==0.32.2", "transformers==4.48.0", "decord==0.6.0", "accelerat
 # en 2.x et « import insightface » échoue (erreur vue sur le Shadow).
 CONSTRAINTS = ["numpy==1.26.4", "opencv-python==4.9.0.80", "opencv-python-headless==4.9.0.80",
                "albumentations==1.4.3"]
-RECIPE = "3"          # change quand la méthode d'installation change : une installation ratée est retentée une fois
+RECIPE = "4"          # change quand la méthode d'installation change : une installation ratée est retentée une fois
 _NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 STATE = {"running": False, "step": "", "error": "", "done": False}
@@ -154,8 +154,13 @@ def install(log=lambda m: None):
             f.write("\n".join(CONSTRAINTS) + "\n")
         pip = [py, "-m", "pip", "install", "-q", "-c", cons]
         _run([py, "-m", "pip", "install", "-q", "--upgrade", "pip"], "Mise à jour de pip")
-        _run([py, "-m", "pip", "install", "-q", "torch==2.5.1", "torchvision==0.20.1",
-              "--index-url", "https://download.pytorch.org/whl/cu121"], "Installation de torch (CUDA 12.1, ~2,5 Go)")
+        from . import hardware
+        if hardware.blackwell():     # RTX 50 (sm_120) : torch 2.5 ne les reconnaît pas
+            _run([py, "-m", "pip", "install", "-q", "torch==2.7.1", "torchvision==0.22.1",
+                  "--index-url", "https://download.pytorch.org/whl/cu128"], "Installation de torch (CUDA 12.8, ~3 Go)")
+        else:
+            _run([py, "-m", "pip", "install", "-q", "torch==2.5.1", "torchvision==0.20.1",
+                  "--index-url", "https://download.pytorch.org/whl/cu121"], "Installation de torch (CUDA 12.1, ~2,5 Go)")
         _run(pip + DEPS, "Installation des dépendances")
         pv = _run([py, "-c", "import sys;print(f'{sys.version_info.major}{sys.version_info.minor}')"], "Version").strip()
         if os.name == "nt":       # version Windows toute prête (sinon compilation C++ nécessaire)

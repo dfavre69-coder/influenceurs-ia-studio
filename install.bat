@@ -18,10 +18,13 @@ echo [2/4] Installation des dependances...
 
 echo [3/4] Verification des outils...
 where ffmpeg >nul 2>nul && (echo   ffmpeg : OK) || (echo   ffmpeg : ABSENT - installe-le : winget install Gyan.FFmpeg)
-where claude >nul 2>nul && (echo   Claude Code : OK - les scripts seront ecrits par Claude ^(abonnement^)) || (echo   Claude Code : absent - les scripts seront ecrits par Ollama)
+set "CLAUDE_EXE="
+for /f "delims=" %%C in ('.venv\Scripts\python.exe tools\claude_path.py 2^>nul') do set "CLAUDE_EXE=%%C"
+if defined CLAUDE_EXE echo   Claude Code : OK - "%CLAUDE_EXE%" - les scripts seront ecrits par Claude (abonnement)
+if not defined CLAUDE_EXE echo   Claude Code : absent - les scripts seront ecrits par Ollama
 where ollama >nul 2>nul && (
   echo   Ollama : OK
-  ollama list | findstr /i "gemma4:12b" >nul || (echo   Telechargement du modele gemma4:12b... & ollama pull gemma4:12b)
+  if defined CLAUDE_EXE (echo   Modele Ollama de secours non telecharge : Claude Code suffit) else (ollama list | findstr /i "gemma4:12b" >nul || (echo   Telechargement du modele gemma4:12b... & ollama pull gemma4:12b))
 ) || (echo   Ollama : ABSENT - necessaire pour ecrire les scripts : https://ollama.com)
 
 echo [4/4] Detection de Qwen3-TTS et ComfyUI + modeles Z-Image Turbo...

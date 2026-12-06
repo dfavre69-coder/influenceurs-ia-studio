@@ -9,12 +9,12 @@ import webbrowser
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
-from core import comfy, config, db, jobs, labial, lipsync, llm, sage, seed, voyage
+from core import comfy, config, db, hardware, jobs, labial, lipsync, llm, sage, seed, voyage
 
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "2.2.1"
+VERSION = "2.3.2"
 
 
 def media_url(rel):
@@ -231,6 +231,23 @@ def autostart_set():
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 400
     return jsonify({"ok": True, "enabled": on})
+
+
+@app.get("/api/hardware")
+def hardware_status():
+    return jsonify(hardware.status())
+
+
+@app.post("/api/hardware/apply")
+def hardware_apply():
+    key = (request.get_json(force=True) or {}).get("profile") or None
+    if key == "manuel":
+        config.update({"hw_profile": "manuel"})
+        return jsonify({"ok": True, "profile": "manuel"})
+    k, values = hardware.apply(key, jobs.log)
+    if not k:
+        return jsonify({"ok": False, "error": "Carte graphique NVIDIA non détectée."}), 400
+    return jsonify({"ok": True, "profile": k, "values": values})
 
 
 @app.get("/api/gpu")
@@ -530,6 +547,7 @@ def clear_jobs():
 def main():
     config.load()
     db.init()
+    hardware.auto_apply(jobs.log)       # première fois ou nouvelle machine : réglages adaptés à la carte
     if jobs.first_run():
         print("→ 60 influenceurs créés. Voix et portraits en cours de génération en arrière-plan.")
     jobs.start()

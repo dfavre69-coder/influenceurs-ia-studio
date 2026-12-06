@@ -37,7 +37,11 @@ def claude_path():
         p = shutil.which(name)
         if p:
             return p
-    for p in (os.path.expanduser(r"~\.local\bin\claude.exe"), os.path.expandvars(r"%APPDATA%\npm\claude.cmd")):
+    # emplacements habituels sous Windows, même quand ils ne sont pas dans le PATH de cette fenêtre
+    for p in (r"~\.local\bin\claude.exe", r"~\.claude\local\claude.exe", r"~\.claude\local\claude.cmd",
+              r"%APPDATA%\npm\claude.cmd", r"%LOCALAPPDATA%\Microsoft\WinGet\Links\claude.exe",
+              r"%LOCALAPPDATA%\Programs\claude\claude.exe", r"%ProgramFiles%\nodejs\claude.cmd"):
+        p = os.path.expanduser(os.path.expandvars(p))
         if os.path.exists(p):
             return p
     return None

@@ -236,6 +236,19 @@ def silence(seconds, out, sr=24000):
     return out
 
 
+def photo_motion(image, seconds, out, w, h):
+    """Clip de base « photo » : zoom très lent (1 → 1,04) avec une légère dérive, 25 i/s. Le visage reste
+    grand et net pour LatentSync ; l'aller-retour (pingpong) rend la boucle continue."""
+    frames = max(2, int(seconds * 25) + 1)
+    step = 0.04 / frames
+    vf = (f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
+          f"zoompan=z='min(1.0+{step:.6f}*on,1.04)':d={frames}"
+          f":x='iw/2-(iw/zoom/2)+sin(on/{frames}*3.1416)*iw*0.006':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps=25")
+    _run([config.ffmpeg_bin(), "-y", "-loop", "1", "-i", image, "-vf", vf, "-t", f"{seconds:.3f}",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-an", out])
+    return out
+
+
 def pingpong(src, out):
     """Clip de base joué à l'endroit puis à l'envers : boucle sans saut, de durée illimitée."""
     _run([config.ffmpeg_bin(), "-y", "-i", src, "-filter_complex",

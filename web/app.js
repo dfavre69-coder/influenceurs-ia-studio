@@ -416,6 +416,7 @@ const FIELDS = [
     ["comfy_python", "Python de ComfyUI (vide = détection auto)"], ["comfy_autostart", "Démarrer ComfyUI automatiquement", "bool"],
     ["portrait_width", "Largeur portrait", "int"], ["portrait_height", "Hauteur portrait", "int"]]],
   ["Vitesse de l'animation", [
+    ["base_engine", "Clip de base : auto = LTX s'il est installé, sinon photo animée ; photo = sans LTX (petites cartes, aucun téléchargement de 40 Go) ; ltx = toujours LTX", "sel:auto|photo|ltx"],
     ["talk_engine", "Moteur : rapide = LatentSync ne recalcule que la bouche (5 à 10× plus rapide) ; complet = LTX recalcule toute l'image", "sel:rapide|complet"],
     ["lipsync_version", "Version de LatentSync (auto = 1.6 si 18 Go de VRAM ou plus, sinon 1.5)", "sel:auto|1.6|1.5"],
     ["lipsync_steps", "Pas de calcul LatentSync (20 conseillé ; moins = plus rapide)", "int"],
@@ -450,6 +451,24 @@ const FIELDS = [
   ["Montage", [["ffmpeg", "Chemin de ffmpeg (vide = PATH)"], ["subtitles", "Sous-titres incrustés (Shorts)", "bool"],
     ["ai_label", "Mention « généré par IA » incrustée (recommandé)", "bool"], ["ai_label_text", "Texte de la mention"]]],
 ];
+async function loadHardware() {
+  try {
+    const h = await api("/api/hardware");
+    const gb = x => x ? (x / 1024).toFixed(0) + " Go" : "?";
+    $("#hwInfo").innerHTML = h.gpu
+      ? `${esc(h.gpu)} — ${gb(h.vram_mb)} de VRAM, ${gb(h.ram_mb)} de RAM${h.blackwell ? " (RTX 50 : PyTorch CUDA 12.8 installé pour LatentSync)" : ""}.<br>
+         Profil conseillé : <b>${esc(h.suggested_label || "?")}</b> — appliqué : <b>${esc(h.profiles[h.current] || h.current || "aucun")}</b>`
+      : "Carte NVIDIA non détectée (nvidia-smi absent).";
+    const opts = Object.entries(h.profiles).map(([k, l]) => `<option value="${k}" ${k === (h.current || h.suggested) ? "selected" : ""}>${esc(l)}${k === h.suggested ? " — conseillé" : ""}</option>`);
+    opts.push(`<option value="manuel" ${h.current === "manuel" ? "selected" : ""}>manuel (ne plus rien changer automatiquement)</option>`);
+    $("#hwSel").innerHTML = opts.join("");
+    $("#hwApply").onclick = async () => {
+      try { await api("/api/hardware/apply", {method: "POST", body: {profile: $("#hwSel").value}}); toast("Profil appliqué"); loadSettings(); }
+      catch (e) { toast(e.message, 5000); }
+    };
+  } catch (e) { $("#hwInfo").textContent = "Détection impossible : " + e.message; }
+}
+
 async function loadSettings() {
   const {settings: s, ollama_models} = await api("/api/settings");
   const st = await api("/api/status");
@@ -472,6 +491,11 @@ async function loadSettings() {
     <div class="row"><button type="button" class="btn" id="labialAuto">Installer maintenant l'animation labiale (LTX-2.3)</button></div>
     <div class="muted" style="font-size:13px">Récupère le workflow officiel « LTX-2.3 : Image Audio to Video », le règle en vertical, le convertit et télécharge ses modèles (≈ 40 Go, reprise possible). Au démarrage, elle se lance toute seule une fois les portraits et les voix terminés, pour ne pas ralentir la synthèse vocale.</div>
     <label class="check"><input type="checkbox" name="labial_auto" ${s.labial_auto ? "checked" : ""}> Installation automatique au démarrage</label></div>
+    <div class="box"><h3>Matériel</h3>
+      <div id="hwInfo" class="muted" style="font-size:13px">Détection…</div>
+      <div class="row"><select id="hwSel"></select>
+        <button type="button" class="ghost" id="hwApply">Appliquer ce profil</button></div>
+      <div class="muted" style="font-size:12px">Le profil règle la taille d'animation, la durée des tranches, le clip de base (LTX ou photo animée), LatentSync 1.5/1.6, les lots de voix et --lowvram. Il est appliqué tout seul au premier démarrage et quand l'appli change de machine ; « manuel » le fige.</div></div>
     <div class="box"><h3>Démarrage</h3>
       <label class="check"><input type="checkbox" id="autostartBox"> Lancer l'appli à l'ouverture de session Windows (sans ouvrir le navigateur) : après un redémarrage du PC, la vidéo en cours reprend toute seule</label></div>
     <div class="box"><h3>Accélérations</h3>
@@ -488,6 +512,7 @@ async function loadSettings() {
       ${st.voice_avg != null ? `<div class="muted" style="font-size:13px">Note moyenne des voix : ${Math.round(st.voice_avg)}/100 — ${st.voice_weak} voix faibles ou non notées.</div>` : ""}</div>
     <div><button class="btn" type="submit">Enregistrer les réglages</button></div>`;
   const f = $("#settingsForm"); f.innerHTML = html;
+  loadHardware();
   f.onsubmit = async e => {
     e.preventDefault();
     const data = {};

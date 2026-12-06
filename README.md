@@ -28,12 +28,33 @@ Toutes les tâches GPU passent dans **une seule file d'attente**, organisée pou
 
 ## Prérequis
 
-- Windows 10/11, GPU NVIDIA (20 Go de VRAM conseillés pour l'animation labiale)
+- Windows 10/11, GPU NVIDIA de 10 Go de VRAM ou plus (RTX 3080 et au-delà ; voir « Profils matériel »)
 - Python 3.10 ou plus récent
 - [ComfyUI](https://github.com/comfyanonymous/ComfyUI) (version récente)
 - Un environnement Python avec `qwen-tts` installé (par exemple `qwen_env` de [qwen-tts-studio](https://github.com/dfavre69-coder/qwen-tts-studio))
 - [Ollama](https://ollama.com)
 - ffmpeg dans le PATH (`winget install Gyan.FFmpeg`)
+
+## Profils matériel (de la RTX 3080 à la RTX 5090)
+
+Au premier démarrage, et chaque fois que l'appli change de machine, elle détecte la carte graphique et la mémoire vive, puis applique le profil adapté (Réglages › Matériel ; « manuel » fige les réglages).
+
+| Profil | Exemples | Animation | Clip de base | LatentSync |
+|---|---|---|---|---|
+| 24 Go et plus | RTX 3090, 4090, 5090 | 720×1280 | LTX (auto) | 1.6 |
+| 18 à 22 Go | RTX A4500 (Shadow) | 720×1280, --lowvram | LTX (auto) | 1.6 |
+| 14 à 18 Go | RTX 4080, 5080, 5070 Ti | 640×1152, --lowvram | LTX (auto) | 1.5 |
+| 11 à 14 Go | RTX 3080 12 Go, 3060 12 Go, 4070 | 576×1024, --lowvram | **photo animée** | 1.5 |
+| 8 à 11 Go | **RTX 3080 10 Go**, 3070 | 576×1024, --lowvram | **photo animée** | 1.5 |
+
+**Sur une RTX 3080**, LTX-2.3 (≈ 24 Go de modèle + 11 Go d'encodeur de texte) devrait vivre presque entièrement en mémoire vive : des heures par clip, voire un blocage. Le profil s'en passe donc complètement :
+- le **mode rapide** est imposé : LatentSync 1.5 (≈ 8 Go de VRAM) anime la bouche ;
+- le **clip de base** de chaque influenceur est la photo avec un mouvement de caméra très lent, fabriqué en quelques secondes par ffmpeg ;
+- le workflow LTX et ses ≈ 40 Go de modèles **ne sont pas téléchargés** ;
+- ComfyUI reste utilisé, avec --lowvram, pour les portraits (Z-Image Turbo), les plans d'illustration et les voyages (FLUX.2 Klein 4B) ;
+- Qwen3-TTS crée les voix par lots de 2 au lieu de 4 ; la surveillance de la mémoire est plus patiente.
+
+Avec 64 Go de RAM ou plus, une carte de 10 à 14 Go repasse en clip de base « auto » (LTX une fois par influenceur, photo si LTX échoue). Sur les RTX 50 (Blackwell), LatentSync est installé avec PyTorch 2.7 / CUDA 12.8, seul compatible.
 
 ## Installation
 
