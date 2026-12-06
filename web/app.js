@@ -52,7 +52,7 @@ async function refreshLabial() {
   try {
     const l = await api("/api/labial/status"); state.labial = l;
     const b = $("#labialBanner");
-    if (l.running || l.error || (l.installed && l.missing.length)) {
+    if (l.running || (l.needed && (l.error || (l.installed && l.missing.length)))) {
       b.innerHTML = `<b>Animation labiale (LTX-2.3)</b> — ${esc(l.error ? "Erreur : " + l.error : l.step)}
         ${l.files && l.files.length ? `<div style="font-size:13px;margin-top:6px">${l.files.map(f => `${esc(f.name)} : ${esc(f.status)}`).join("<br>")}</div>` : ""}
         ${!l.running ? `<div class="row"><button class="ghost" onclick="installLabial()">${l.error ? "Réessayer" : "Reprendre"}</button></div>` : ""}`;

@@ -190,21 +190,70 @@ def convert_with_browser(ui, log=lambda m: None):
             browser.close()
 
 
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
 def finalize(api):
-    for node in api.values():
-        for k, v in node.get("inputs", {}).items():
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
-                if abs(v - SECONDS_SENTINEL) < 1e-6:
+    """Remplace les valeurs repères par les jetons de l'appli. Selon la version de ComfyUI, l'interface peut
+    arrondir les valeurs (9,87 → 9,9 ; 1111 → 1112) ou les déplacer dans un nœud « primitive » : on les
+    retrouve d'abord exactement, puis à peu près, puis par la structure (TrimAudioDuration, ResizeImage…)."""
+    def scan(tol_s, tol_px):
+        for node in api.values():
+            for k, v in node.get("inputs", {}).items():
+                if not _num(v):
+                    continue
+                if abs(v - SECONDS_SENTINEL) <= tol_s:
                     node["inputs"][k] = "{{SECONDS}}"
-                elif v == WIDTH_SENTINEL:
+                elif abs(v - WIDTH_SENTINEL) <= tol_px:
                     node["inputs"][k] = "{{WIDTH}}"
-                elif v == HEIGHT_SENTINEL:
+                elif abs(v - HEIGHT_SENTINEL) <= tol_px:
                     node["inputs"][k] = "{{HEIGHT}}"
+
+    def has(tok):
+        return any(tok in json.dumps(n) for n in api.values())
+
+    def literal_or_source(node, key, tok):
+        """Met le jeton sur l'entrée, ou sur la valeur du nœud qui l'alimente (primitive)."""
+        v = node["inputs"].get(key)
+        if _num(v):
+            node["inputs"][key] = tok
+            return True
+        if isinstance(v, list) and len(v) == 2 and str(v[0]) in api:
+            src = api[str(v[0])]
+            for k2, v2 in src.get("inputs", {}).items():
+                if _num(v2):
+                    src["inputs"][k2] = tok
+                    return True
+        return False
+
+    scan(1e-6, 0)
+    if not has("{{SECONDS}}") or not has("{{WIDTH}}") or not has("{{HEIGHT}}"):
+        scan(0.06, 40)                                     # valeurs arrondies par l'interface
+    if not has("{{SECONDS}}"):
+        for n in api.values():
+            if n.get("class_type") == "TrimAudioDuration" and literal_or_source(n, "duration", "{{SECONDS}}"):
+                break
+    for side in ("width", "height"):
+        tok = "{{" + side.upper() + "}}"
+        if has(tok):
+            continue
+        for n in api.values():
+            if str(n.get("class_type", "")).startswith("ResizeImage"):
+                keys = [k for k in n.get("inputs", {}) if k.endswith(side)]
+                if keys and literal_or_source(n, keys[0], tok):
+                    break
     types = {n.get("class_type") for n in api.values()}
     if "LoadAudio" not in types or "LoadImage" not in types:
         raise RuntimeError("Conversion incomplète (LoadImage/LoadAudio absents).")
-    if not any("{{SECONDS}}" in json.dumps(n) for n in api.values()):
-        raise RuntimeError("Conversion incomplète (durée non trouvée).")
+    if not has("{{SECONDS}}"):
+        try:
+            with open(config.workflow_path("parler_echec_conversion.json"), "w", encoding="utf-8") as f:
+                json.dump(api, f, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+        raise RuntimeError("Conversion incomplète (durée non trouvée). Le résultat est gardé dans "
+                           "workflows/parler_echec_conversion.json : envoie-le pour analyse.")
     return api
 
 

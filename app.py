@@ -14,7 +14,7 @@ from core import comfy, config, db, hardware, jobs, labial, lipsync, llm, qwen_s
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 
 
 def media_url(rel):
@@ -138,6 +138,7 @@ def labial_status():
     st = dict(labial.STATE)
     st["installed"] = os.path.exists(config.workflow_path(config.get("workflow_talk")))
     st["missing"] = [m["name"] for m in labial.missing_models()]
+    st["needed"] = config.get("base_engine") != "photo" or config.get("talk_engine") != "rapide"
     return jsonify(st)
 
 
