@@ -2,6 +2,7 @@
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import threading
@@ -139,6 +140,24 @@ def before_comfy(family=None):
         _family[0] = family
 
 
+def age_text(inf):
+    """Rappel de l'âge pour tous les prompts où l'influenceur apparaît : les modèles vieillissent volontiers
+    un visage (costume d'époque, éclairage dur, « texture de peau »)."""
+    a = inf.get("age") if inf else None
+    if not a:
+        return "young adult in their twenties, youthful face"
+    return f"{a}-year-old young adult, looks exactly {a}, youthful face and skin, not older"
+
+
+def with_age(prompt, inf):
+    """« A young content creator… » → « A 24-year-old young content creator (…) … »."""
+    a = inf.get("age") if inf else None
+    if a and "A young content creator" in prompt:
+        return prompt.replace("A young content creator", f"A {a}-year-old young content creator", 1) + \
+            f", the person stays exactly {a} years old with the same face as in the image"
+    return prompt + ", " + age_text(inf) + ", same face as in the image"
+
+
 def do_portrait(job):
     inf = db.q1("SELECT * FROM influencers WHERE id=?", (job["influencer_id"],))
     params = job["params"] or {}
@@ -147,9 +166,10 @@ def do_portrait(job):
     wide = bool(params.get("wide"))
     s = params.get("seed") or (inf["seed"] if not params.get("new_seed") else random.randint(1, 2**31 - 1))
     prompt = (wide_prompt(inf["portrait_prompt"]) if wide else inf["portrait_prompt"]) + \
-        (", " + params["extra"] if params.get("extra") else "")
+        (", " + params["extra"] if params.get("extra") else "") + ", " + age_text(inf)
     wf = comfy.patch(wf, {"prompt": prompt, "seed": s,
-                          "negative": "cartoon, illustration, 3d render, plastic skin, deformed, extra fingers, text, watermark, blurry",
+                          "negative": "cartoon, illustration, 3d render, plastic skin, deformed, extra fingers, text, watermark, blurry, "
+                                      "older person, middle-aged, wrinkles, grey hair",
                           "width": config.get("wide_width" if wide else "portrait_width"),
                           "height": config.get("wide_height" if wide else "portrait_height"),
                           "prefix": f"influencer_studio/inf_{inf['id']:03d}{'_16x9' if wide else ''}"})
@@ -455,12 +475,26 @@ def _plan(segs, fmt, timing, post, inf):
             title = titles[sec] if sec < len(titles) and titles[sec] else (post.get("topic") or "")
             vy = post.get("voyage") if isinstance(post.get("voyage"), dict) else None
             item["prompt"] = options[k % len(options)] if options else (
-                f"{vy['scene']}, {title}" if vy else f"{title}, illustration of the topic for a {inf['niche']} YouTube video")
-            if vy:
-                item["prompt"] += f", ultra realistic historical scene, {vy['place']} in {vy['era']}, period-accurate, nothing modern"
+                f"{vy['scene']}" if vy else f"{title}, illustration of the topic for a {inf['niche']} YouTube video")
+            item["prompt"] = broll_prompt(item["prompt"], inf, vy)
         plan.append(item)
         t += secs
     return plan
+
+
+_PERSON = re.compile(r"\b(woman|women|man|men|girl|boy|lady|guy|person|someone|influencer|creator|vlogger|"
+                     r"host|presenter|she|he|her|his|driver|traveler|traveller|tourist)\b", re.I)
+
+
+def broll_prompt(p, inf, vy=None):
+    """Description d'illustration → prompt Z-Image : époque imposée pour un voyage, et si une personne y figure,
+    l'âge de l'influenceur (sinon Z-Image invente quelqu'un de plus âgé, pris pour l'influenceur)."""
+    if _PERSON.search(p) and inf:
+        who = "woman" if inf.get("gender") == "F" else "man"
+        p += f", the main person is a {inf.get('age') or 25}-year-old young {who}, youthful face, not older"
+    if vy:
+        p = voyage.guard_prompt(p, vy)
+    return p
 
 
 def _broll_images(plan, work, fmt, jid):
@@ -577,7 +611,7 @@ def _ltx_base(inf, fmt, portrait, jid, tw, th, d, secs, store):
     before_comfy("ltx")
     wf0 = comfy.load_workflow(config.get("workflow_talk"))
     set_progress(jid, "Clip de base de l'influenceur (une seule fois, LTX)…")
-    wf = comfy.patch(wf0, {"image": comfy.upload(portrait), "audio": comfy.upload(sil), "prompt": config.get("base_prompt"),
+    wf = comfy.patch(wf0, {"image": comfy.upload(portrait), "audio": comfy.upload(sil), "prompt": with_age(config.get("base_prompt"), inf),
                            "width": tw, "height": th, "seed": random.randint(1, 2**31 - 1), "fps": config.get("talk_fps"),
                            "frames": comfy.frames_for(secs, config.get("talk_fps"), config.get("talk_frame_rule")),
                            "seconds": comfy.seconds_for(secs), "prefix": f"influencer_studio/base_{inf['id']:03d}"})
@@ -690,7 +724,7 @@ def do_video_anim(job):
         if not os.path.exists(os.path.join(work, "voyage_scene.png")):
             before_comfy("klein")          # sinon rien à calculer : inutile de décharger / recharger LTX
         portrait = voyage.make_scene(portrait, os.path.join(work, "voyage_scene.png"), vy,
-                                     lambda m: set_progress(jid, m), log)
+                                     lambda m: set_progress(jid, m), log, age=inf.get("age"))
 
     clips, durs = [], []
     if mode == "talk":
@@ -709,7 +743,7 @@ def do_video_anim(job):
         log(f"Vidéo #{post['id']} : mode {engine}, {len(plan)} tranche(s) dont {n_broll} plan(s) d'illustration.")
         wf0 = comfy.load_workflow(config.get("workflow_talk")) if engine == "complet" else None
         scene = params.get("scene", "")
-        prompt = config.get("talk_prompt") + (". " + scene if scene else "")
+        prompt = with_age(config.get("talk_prompt"), inf) + (". " + scene if scene else "")
         fps = config.get("talk_fps")
         # Reprise : les segments déjà animés pour la même voix et le même format sont réutilisés.
         manifest_path = os.path.join(work, "segments.json")

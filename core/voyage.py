@@ -131,13 +131,63 @@ def edit_workflow(model="4b"):
     }
 
 
-def edit_prompt(v):
+def year(v):
+    """Année du voyage (négative avant J.-C.), ou None si l'époque est floue."""
+    import re
+    era = (v or {}).get("era") or ""
+    m = re.search(r"(\d{1,4})", era)
+    if not m:
+        return None
+    y = int(m.group(1))
+    return -y if re.search(r"av\.?\s*J|BC|avant", era, re.I) else y
+
+
+def era_rules(v):
+    """Interdits explicites selon l'année : Z-Image suit mal une consigne vague comme « nothing modern »."""
+    y = year(v)
+    if y is None:
+        return "everything in the image existed at that time, nothing modern"
+    rules = [f"strictly period-accurate for the year {abs(y)}{' BC' if y < 0 else ''}: every object, vehicle, "
+             f"building, clothing and material existed at that date"]
+    if y < 1895:
+        rules.append("no cars, no motor vehicles, no asphalt road, only horses, carts or carriages if any transport")
+    elif y < 1910:
+        rules.append("very few early automobiles only, mostly horse-drawn carriages and trams")
+    elif y < 1950:
+        rules.append(f"only vehicles built before {y}")
+    if y < 1880:
+        rules.append("no electric light, lighting by candles, oil lamps or daylight")
+    if y < 1940:
+        rules.append("no plastic, no paper takeaway cups, no modern sunglasses")
+    rules.append("no smartphone, no modern signage, no modern car")
+    return ", ".join(rules)
+
+
+def guard_prompt(prompt, v):
+    """Ancre une description d'illustration dans l'époque et remplace les anachronismes les plus fréquents."""
+    import re
+    y = year(v)
+    p = prompt
+    if y is not None and y < 1895:
+        p = re.sub(r"\b(driv\w*|sitting in|inside)\s+(a|an|the|their|her|his)?\s*(car|automobile|vehicle|truck|taxi)\b",
+                   "riding in a horse-drawn carriage", p, flags=re.I)
+        p = re.sub(r"\b(cars?|automobiles?|vehicles?|trucks?|bus(es)?|taxis?)\b", "horse-drawn carriage", p, flags=re.I)
+    if y is not None and y < 1940:
+        p = re.sub(r"\b(paper|takeaway|to-go|plastic) (coffee )?cups?\b", "porcelain cup", p, flags=re.I)
+    scene = (v.get("scene") or "").split(",")[0]
+    return f"Historical scene, {scene}. {p}. {era_rules(v)}"
+
+
+def edit_prompt(v, age=None):
+    keep_age = (f"Keep the person's exact age: {age} years old, youthful young-adult skin and features, do not age "
+                f"them, no wrinkles, no grey hair. " if age else "Keep the person's exact age, do not age them. ")
     return (f"Keep this exact same person: identical face, facial features, skin tone, hairstyle and expression. "
+            f"{keep_age}"
             f"Transport them to {v['scene']}. Dress them in {v['costume']}. Same head-and-shoulders framing, "
             f"looking straight into the camera, mouth closed, relaxed natural expression. The whole face is clearly "
             f"visible and evenly lit, large in the frame: no hat brim, veil, hair, mask or shadow over the eyes, "
             f"nose or mouth. Ultra realistic photograph, historically accurate architecture, clothing and details, "
-            f"soft natural period light on the face, no modern objects, "
+            f"soft natural period light on the face, {era_rules(v)}, "
             f"no text, no watermark.")
 
 
@@ -156,13 +206,13 @@ def ensure_models(model, on_step=lambda m: None):
         labial.download(m, prog)
 
 
-def make_scene(reference, out, v, on_step=lambda m: None, log=lambda m: None):
+def make_scene(reference, out, v, on_step=lambda m: None, log=lambda m: None, age=None):
     """Image de l'influenceur dans l'époque choisie (visage conservé). Renvoie le chemin de l'image."""
     if os.path.exists(out):
         return out
     model = config.get("voyage_edit_model") if config.get("voyage_edit_model") in EDIT_MODELS else "4b"
     ensure_models(model, on_step)
-    wf = comfy.patch(edit_workflow(model), {"image": comfy.upload(reference), "prompt": edit_prompt(v),
+    wf = comfy.patch(edit_workflow(model), {"image": comfy.upload(reference), "prompt": edit_prompt(v, age),
                                              "seed": random.randint(1, 2**31 - 1),
                                              "prefix": "influencer_studio/voyage"})
     on_step(f"Mise en scène : {v['place']}, {v['era']} (FLUX.2 Klein {model.upper()})…")

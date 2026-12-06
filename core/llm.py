@@ -142,7 +142,9 @@ Exactitude historique OBLIGATOIRE : uniquement des faits établis et vérifiable
 de mot ou d'événement qui n'existe pas encore à cette date) ; en cas de doute sur un détail, ne pas l'inventer.
 Les sujets graves de l'époque sont évoqués avec respect, sans les tourner en dérision.
 Les descriptions d'images demandées (scene, broll) doivent montrer {v['place']} en {v['era']} de façon fidèle :
-architecture, vêtements et objets d'époque, sans rien de moderne.
+architecture, vêtements et objets d'époque, sans rien de moderne. Chaque description commence par le lieu et
+l'année, et nomme les moyens de transport et objets de l'époque (ex. avant 1886 : calèches, jamais de voiture ;
+pas de gobelet jetable, de lunettes de soleil modernes, de lampadaire électrique s'ils n'existent pas encore).
 """
 
 
@@ -216,7 +218,7 @@ Réponds UNIQUEMENT en JSON :
   "description": "description YouTube de 2 à 4 phrases",
   "hashtags": ["#..."],
   "sections": [{{"title": "titre court du chapitre", "text": "texte parlé de la partie",
-                "broll": ["2 ou 3 descriptions EN ANGLAIS d'images d'illustration de cette partie (objets, lieux, scènes ; pas de texte à l'image, pas le visage de l'influenceur)"]}}],
+                "broll": ["2 ou 3 descriptions EN ANGLAIS d'images d'illustration de cette partie (objets, lieux, scènes ; pas de texte à l'image ; pas l'influenceur ni de personnage en gros plan : des gens seulement au loin ou de dos)"]}}],
   "scene": "description EN ANGLAIS en une phrase de l'attitude pendant la vidéo"}}"""
     data = _ask(prompt)
     secs = [s for s in data.get("sections", []) if isinstance(s, dict) and s.get("text")]
@@ -256,7 +258,7 @@ découpé en {len(sections)} parties (début de chaque partie) :
 Réponds UNIQUEMENT en JSON :
 {{"title": "titre YouTube accrocheur (moins de 70 caractères)", "description": "description de 2 à 4 phrases",
   "hashtags": ["#..."], "section_titles": ["titre court de chaque partie, dans l'ordre ({len(sections)} titres)"],
-  "broll": [["pour chaque partie, 2 ou 3 descriptions EN ANGLAIS d'images d'illustration (pas de texte à l'image)"]],
+  "broll": [["pour chaque partie, 2 ou 3 descriptions EN ANGLAIS d'images d'illustration (pas de texte à l'image ; pas de personnage en gros plan : des gens seulement au loin ou de dos)"]],
   "scene": "description EN ANGLAIS en une phrase de l'attitude pendant la vidéo"}}""")
     data["hashtags"] = _tags(data.get("hashtags"))
     return data
