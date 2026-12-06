@@ -9,12 +9,12 @@ import webbrowser
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
-from core import comfy, config, db, hardware, jobs, labial, lipsync, llm, qwen_setup, sage, seed, voyage
+from core import comfy, config, db, faces, hardware, jobs, labial, lipsync, llm, qwen_setup, sage, seed, voyage
 
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "2.6.0"
+VERSION = "2.8.0"
 
 
 def media_url(rel):
@@ -551,6 +551,7 @@ def main():
     config.load()
     db.init()
     hardware.auto_apply(jobs.log)       # première fois ou nouvelle machine : réglages adaptés à la carte
+    threading.Thread(target=faces.available, daemon=True, name="faces").start()   # modèles du contrôle des doublons
     tp = config.get("tts_python")
     if not (tp and os.path.exists(tp)):
         qwen_setup.startup(jobs.log)    # retrouve qwen_env ailleurs sur la machine, sinon l'installe

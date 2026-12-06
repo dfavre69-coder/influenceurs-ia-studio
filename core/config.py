@@ -35,7 +35,8 @@ DEFAULTS = {
     "lipsync_installed": False,
     "lipsync_fail": "",           # méthode d'installation qui a échoué (pas de nouvel essai automatique)
     "cfg_rev": 2,
-    "base_engine": "auto",        # clip de base : auto (LTX s'il est installé, sinon photo) / ltx / photo
+    "base_engine": "auto",
+    "voyage_mode": "film",        # film = mini-film en plans, voix off de l'influenceur (comme Film Studio) ; selfie = face caméra + lèvres        # clip de base : auto (LTX s'il est installé, sinon photo) / ltx / photo
     "hw_profile": "",             # profil matériel appliqué (24, 20, 16, 12, 10) ou « manuel »
     "hw_signature": "",
     "lipsync_version": "auto",    # auto = 1.6 si la carte a 18 Go ou plus, sinon 1.5

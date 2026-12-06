@@ -259,6 +259,93 @@ Réponds UNIQUEMENT en JSON : {{"costume": "...", "scenes": [...même format...]
     return fixed, [str(c) for c in (data.get("corrections") or [])][:20]
 
 
+# ---------------------------------------------------------------- voyages : mini-film (principe de Film Studio)
+def write_voyage_film(inf, v, fmt, seconds=None, minutes=None, topic="", text="", extra=""):
+    """Découpage en plans d'un court film : l'influenceur est le personnage principal ET le narrateur (voix off,
+    à la première personne). Chaque plan : texte dit pendant le plan + image de départ + mouvement."""
+    who = "une jeune femme" if inf.get("gender") == "F" else "un jeune homme"
+    p = inf["persona"]
+    if fmt == "long":
+        minutes = minutes or config.get("long_minutes")
+        total, n = int(minutes * 145), max(12, min(70, round(minutes * 60 / 7)))
+        dims = "16:9 horizontal"
+    else:
+        seconds = seconds or config.get("script_seconds")
+        total, n = int(seconds * 2.4), max(4, min(10, round(seconds / 5)))
+        dims = "9:16 vertical"
+    base = (f"Texte de la voix off DÉJÀ ÉCRIT, à garder mot pour mot et à répartir dans l'ordre entre les plans :\n"
+            f"{text[:12000]}" if text else
+            f"Sujet : {topic or 'mon voyage à ' + v['place']}. Voix off d'environ {total} mots au total.")
+    prompt = f"""Tu es scénariste, réalisateur ET historien. Écris le découpage d'un court film {dims} réaliste :
+« voyage dans le temps » de {inf['name']} ({who} de {inf.get('age')} ans, influenceur virtuel fictif), téléporté(e)
+à {v['place']}, en {v['era']}. {inf['name']} est le personnage principal et le NARRATEUR : la voix off est la
+sienne, à la première personne, tutoiement du spectateur, au passé composé ou au présent, vivante et sensorielle.
+Personnalité : {p.get('personality')}. Façon de parler : {p.get('speech_style')}.
+{('Consignes supplémentaires : ' + extra) if extra else ''}
+{base}
+
+Environ {n} plans. Chaque plan dure le temps de sa phrase de voix off (8 à 20 mots, une ou deux phrases courtes).
+Le film raconte une vraie petite histoire : arrivée, découverte de lieux réels de l'époque, une ou deux rencontres
+(personnages de l'époque, fictifs ou historiques attestés à cette date), un moment fort, départ. Varie les plans :
+plans larges de lieux, plans moyens de {inf['name']} en action, gros plans d'objets ou de gestes, personnages.
+{inf['name']} apparaît dans environ la moitié des plans ; il/elle ne parle jamais face caméra (voix off seulement).
+
+EXIGENCE ABSOLUE : zéro anachronisme. Tout (bâtiments et leur état à cette date, véhicules, éclairage, objets,
+outils, nourriture, vêtements, matériaux, animaux, enseignes) doit exister à {v['place']} en {v['era']}.
+En cas de doute, ne le montre pas. Les descriptions d'images sont EN ANGLAIS, concrètes et visuelles.
+
+Réponds UNIQUEMENT en JSON :
+{{"title": "titre accrocheur", "caption": "légende de publication (2 phrases)", "hashtags": ["#..."],
+  "costume": "tenue d'époque de {inf['name']}, EN ANGLAIS, précise (gardée tout le film)",
+  "characters": [{{"name": "nom", "look": "apparence EN ANGLAIS : âge, visage, cheveux, vêtements d'époque"}}],
+  "shots": [{{"narration": "voix off en français pendant ce plan",
+             "influencer": true,
+             "characters": ["noms des autres personnages visibles"],
+             "image": "image de départ du plan EN ANGLAIS : cadrage, lieu exact, lumière, ce qu'on voit, 30 à 60 mots",
+             "motion": "mouvement EN ANGLAIS pendant le plan : geste des personnages et mouvement de caméra, 10 à 25 mots"}}]}}"""
+    data = _ask(prompt)
+    shots = [x for x in (data.get("shots") or []) if isinstance(x, dict) and x.get("narration") and x.get("image")]
+    if len(shots) < 2:
+        raise RuntimeError("Le découpage du film n'a pas pu être écrit.")
+    data["shots"] = shots
+    tags = data.get("hashtags") or []
+    if isinstance(tags, str):
+        tags = tags.split()
+    if "#IA" not in tags:
+        tags.append("#IA")
+    data["hashtags"] = " ".join(t if t.startswith("#") else "#" + t for t in tags)
+    data["characters"] = [c for c in (data.get("characters") or []) if isinstance(c, dict) and c.get("name")]
+    return data
+
+
+def check_film(v, film):
+    """Relecture « historien » des descriptions d'images du film. La voix off n'est pas modifiée."""
+    visual = {"costume": film.get("costume"), "characters": film.get("characters"),
+              "shots": [{"image": s["image"], "motion": s.get("motion", "")} for s in film["shots"]]}
+    prompt = f"""Tu es historien, spécialiste de {v['place']} en {v['era']}. Voici les descriptions d'images d'un
+film qui se déroule à cette date précise. Corrige tout ce qui n'existait pas encore ou plus à cette date et à cet
+endroit : véhicules, éclairage, objets, matériaux, vêtements, coiffures, aliments, bâtiments (pas encore construits,
+déjà détruits, ou dans un autre état), métiers, enseignes, animaux. Remplace par des éléments attestés.
+Garde exactement la même structure et le même nombre de plans, en anglais.
+
+{json.dumps(visual, ensure_ascii=False)}
+
+Réponds UNIQUEMENT en JSON : {{"costume": "...", "characters": [...], "shots": [{{"image": "...", "motion": "..."}}],
+  "corrections": ["chaque correction, en français, très court"]}}"""
+    data = _ask(prompt)
+    shots = data.get("shots") or []
+    if len(shots) != len(film["shots"]):
+        return film, []
+    out = dict(film)
+    out["costume"] = data.get("costume") or film.get("costume")
+    if isinstance(data.get("characters"), list) and len(data["characters"]) == len(film.get("characters") or []):
+        out["characters"] = [{**a, **{k: b.get(k) or a.get(k) for k in ("name", "look")}}
+                             for a, b in zip(film["characters"], data["characters"]) if isinstance(b, dict)]
+    out["shots"] = [{**a, "image": (b or {}).get("image") or a["image"], "motion": (b or {}).get("motion") or a.get("motion", "")}
+                    for a, b in zip(film["shots"], shots)]
+    return out, [str(c) for c in (data.get("corrections") or [])][:30]
+
+
 def suggest_topics(inf, n=5):
     data = _ask(f"""Propose {n} idées de vidéos courtes et virales pour {inf['name']}, influenceur virtuel du thème
 « {inf['niche']} » (personnalité : {inf['persona'].get('personality')}). Réponds en JSON : {{"topics": ["..."]}}""")

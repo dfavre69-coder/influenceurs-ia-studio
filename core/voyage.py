@@ -178,9 +178,15 @@ def guard_prompt(prompt, v):
     return f"Historical scene, {scene}. {p}. {era_rules(v)}"
 
 
-def edit_prompt(v, age=None):
+def edit_prompt(v, age=None, framing="selfie"):
     keep_age = (f"Keep the person's exact age: {age} years old, youthful young-adult skin and features, do not age "
                 f"them, no wrinkles, no grey hair. " if age else "Keep the person's exact age, do not age them. ")
+    if framing == "film":
+        return (f"Keep this exact same person: identical face, facial features, skin tone and hairstyle. {keep_age}"
+                f"Place them in this film scene: {v['scene']}. They wear {v['costume']}. Natural pose and action "
+                f"as described, not posing for the camera, face clearly recognizable. Cinematic film still, ultra "
+                f"realistic, historically accurate architecture, clothing and details, natural period light, "
+                f"{era_rules(v)}, no text, no watermark.")
     return (f"Keep this exact same person: identical face, facial features, skin tone, hairstyle and expression. "
             f"{keep_age}"
             f"Transport them to {v['scene']}. Dress them in {v['costume']}. Same head-and-shoulders framing, "
@@ -206,22 +212,31 @@ def ensure_models(model, on_step=lambda m: None):
         labial.download(m, prog)
 
 
-def make_scene(reference, out, v, on_step=lambda m: None, log=lambda m: None, age=None):
+def make_scene(reference, out, v, on_step=lambda m: None, log=lambda m: None, age=None, framing="selfie"):
     """Image de l'influenceur dans l'époque choisie (visage conservé). Renvoie le chemin de l'image."""
     if os.path.exists(out):
         return out
     model = config.get("voyage_edit_model") if config.get("voyage_edit_model") in EDIT_MODELS else "4b"
     ensure_models(model, on_step)
-    wf = comfy.patch(edit_workflow(model), {"image": comfy.upload(reference), "prompt": edit_prompt(v, age),
-                                             "seed": random.randint(1, 2**31 - 1),
-                                             "prefix": "influencer_studio/voyage"})
+    from . import faces
+    ref = comfy.upload(reference)
     on_step(f"Mise en scène : {v['place']}, {v['era']} (FLUX.2 Klein {model.upper()})…")
     t0 = time.time()
-    item = comfy.pick(comfy.run(wf, lambda m: on_step("Mise en scène : " + m)), comfy.IMAGE_EXT)
-    if not item:
-        raise RuntimeError("FLUX.2 Klein n'a pas produit d'image.")
-    comfy.download(item, out)
-    log(f"Voyage dans le temps : scène « {v['label']} » créée en {time.time() - t0:.0f} s")
+    for attempt in (1, 2, 3):
+        prompt = edit_prompt(v, age, framing)
+        if attempt > 1:     # le modèle a dédoublé la personne : consigne explicite en tête
+            prompt = "Only ONE instance of this person in the image. " + faces.ONE_PERSON + prompt
+        wf = comfy.patch(edit_workflow(model), {"image": ref, "prompt": prompt, "seed": random.randint(1, 2**31 - 1),
+                                                 "prefix": "influencer_studio/voyage"})
+        item = comfy.pick(comfy.run(wf, lambda m: on_step("Mise en scène : " + m)), comfy.IMAGE_EXT)
+        if not item:
+            raise RuntimeError("FLUX.2 Klein n'a pas produit d'image.")
+        comfy.download(item, out)
+        why = faces.duplicate(out, reference)
+        if not why or attempt == 3:
+            break
+        log(f"Image « {v['label']} » : {why} → nouvelle image (essai {attempt + 1}/3).")
+    log(f"Voyage dans le temps : image « {v['label']} » créée en {time.time() - t0:.0f} s")
     return out
 
 

@@ -9,7 +9,7 @@ import threading
 import time
 import traceback
 
-from . import comfy, config, db, gpu, hardware, labial, lipsync, llm, seed, tts, video, voyage
+from . import comfy, config, db, faces, gpu, hardware, labial, lipsync, llm, seed, tts, video, voyage
 
 _wake = threading.Event()
 _comfy_wait_until = 0.0
@@ -167,20 +167,29 @@ def do_portrait(job):
     s = params.get("seed") or (inf["seed"] if not params.get("new_seed") else random.randint(1, 2**31 - 1))
     prompt = (wide_prompt(inf["portrait_prompt"]) if wide else inf["portrait_prompt"]) + \
         (", " + params["extra"] if params.get("extra") else "") + ", " + age_text(inf)
-    wf = comfy.patch(wf, {"prompt": prompt, "seed": s,
-                          "negative": "cartoon, illustration, 3d render, plastic skin, deformed, extra fingers, text, watermark, blurry, "
-                                      "older person, middle-aged, wrinkles, grey hair",
-                          "width": config.get("wide_width" if wide else "portrait_width"),
-                          "height": config.get("wide_height" if wide else "portrait_height"),
-                          "prefix": f"influencer_studio/inf_{inf['id']:03d}{'_16x9' if wide else ''}"})
-    set_progress(job["id"], "Génération du portrait 16:9…" if wide else "Génération du portrait…")
-    files = comfy.run(wf, lambda m: set_progress(job["id"], m))
-    item = comfy.pick(files, comfy.IMAGE_EXT)
-    if not item:
-        raise RuntimeError("Le workflow portrait n'a produit aucune image.")
+    wf0 = wf
     d = config.influencer_dir(inf["id"])
-    dest = os.path.join(d, f"portrait{'_16x9' if wide else ''}_{int(time.time())}.png")
-    comfy.download(item, dest)
+    for attempt in (1, 2, 3):
+        wf = comfy.patch(wf0, {"prompt": prompt if attempt == 1 else "A single person alone in the photo. " + prompt,
+                               "seed": s,
+                               "negative": "cartoon, illustration, 3d render, plastic skin, deformed, extra fingers, text, "
+                                           "watermark, blurry, older person, middle-aged, wrinkles, grey hair, two people, twins",
+                               "width": config.get("wide_width" if wide else "portrait_width"),
+                               "height": config.get("wide_height" if wide else "portrait_height"),
+                               "prefix": f"influencer_studio/inf_{inf['id']:03d}{'_16x9' if wide else ''}"})
+        set_progress(job["id"], "Génération du portrait 16:9…" if wide else "Génération du portrait…")
+        files = comfy.run(wf, lambda m: set_progress(job["id"], m))
+        item = comfy.pick(files, comfy.IMAGE_EXT)
+        if not item:
+            raise RuntimeError("Le workflow portrait n'a produit aucune image.")
+        dest = os.path.join(d, f"portrait{'_16x9' if wide else ''}_{int(time.time())}.png")
+        comfy.download(item, dest)
+        n = len(faces.faces(dest))
+        if n < 2 or attempt == 3:
+            break
+        log(f"Portrait de {inf['name']} : {n} visages au lieu d'un → nouvelle image.")
+        os.remove(dest)
+        s = random.randint(1, 2**31 - 1)
     if wide:
         db.update_influencer(inf["id"], portrait_wide=rel(dest))
     else:
@@ -364,6 +373,8 @@ def do_video_voice(job):
     vy = post.get("voyage") if isinstance(post.get("voyage"), dict) else None
     if vy and not (post.get("topic") or "").strip() and not post["script"]:
         post["topic"] = f"Je me suis téléporté(e) à {vy['place']}, en {vy['era']} : je te fais visiter !"
+    if vy and config.get("voyage_mode") == "film":
+        return _voice_film(job, post, inf, params, work, fmt, vy)
     engine = "Claude" if llm.engine() == "claude" else "Ollama"
     scene, titles, meta, brolls = params.get("scene", ""), [], {}, []
     t0 = time.time()
@@ -448,6 +459,201 @@ def do_video_voice(job):
                    description=compose_description(post, timing, dur, fmt))
     add("video_anim", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 1,
         params={**params, "scene": scene})
+
+
+# ---------------------------------------------------------------- voyages en mini-film (comme Film Studio)
+def _ensure_voice(inf, jid):
+    if not (inf["voice_ref"] and os.path.exists(absmedia(inf["voice_ref"]))):
+        set_progress(jid, "Création de la voix de l'influenceur…")
+        do_voices({"id": jid, "influencer_id": inf["id"], "params": {"ids": [inf["id"]]}})
+        inf = db.q1("SELECT * FROM influencers WHERE id=?", (inf["id"],))
+    return inf
+
+
+def _voice_film(job, post, inf, params, work, fmt, vy):
+    """Étape 1 du film : découpage en plans (Claude), relecture historique, puis voix off de l'influenceur
+    plan par plan (chaque plan dure le temps de sa phrase)."""
+    jid = job["id"]
+    film_path = os.path.join(work, "film.json")
+    film = None
+    if os.path.exists(film_path):                  # reprise : le découpage déjà écrit est gardé
+        try:
+            with open(film_path, "r", encoding="utf-8") as f:
+                film = json.load(f)
+        except (OSError, ValueError):
+            film = None
+    if not film:
+        eng = "Claude" if llm.engine() == "claude" else "Ollama"
+        set_progress(jid, f"Découpage du film en plans ({eng})…")
+        t0 = time.time()
+        film = llm.write_voyage_film(inf, vy, fmt, params.get("seconds"), params.get("minutes"),
+                                     topic=post.get("topic") or "", text=post.get("script") or "",
+                                     extra=params.get("extra", ""))
+        set_progress(jid, "Vérification historique des plans (anachronismes)…")
+        try:
+            film, fixes = llm.check_film(vy, film)
+        except Exception as e:
+            fixes = []
+            log(f"Relecture historique impossible ({str(e)[:150]}).")
+        log(f"Film « {film.get('title', '')} » : {len(film['shots'])} plans écrits par {llm.LAST_ENGINE['name']} "
+            f"en {time.time() - t0:.0f} s" + (f" ; {len(fixes)} anachronisme(s) corrigé(s) : " + " ; ".join(fixes[:6])
+                                              if fixes else " ; aucun anachronisme relevé."))
+        with open(film_path, "w", encoding="utf-8") as f:
+            json.dump(film, f, ensure_ascii=False, indent=1)
+    narr = [sh["narration"].strip() for sh in film["shots"]]
+    script = "\n\n".join(narr)
+    db.update_post(post["id"], script=script, caption=film.get("caption", ""), hashtags=film.get("hashtags", ""),
+                   topic=post.get("topic") or film.get("title", ""), status="voix")
+    _check_cancel(jid)
+    inf = _ensure_voice(inf, jid)
+    audio = os.path.join(work, "voix.wav")
+    set_progress(jid, "Voix off de l'influenceur (Qwen3-TTS)…")
+    t0 = time.time()
+    starts = tts.speak(absmedia(inf["voice_ref"]), inf["voice_ref_text"], script, audio,
+                       lambda ev: set_progress(jid, f"Voix off : phrases {ev.get('index', 0)}–"
+                                                    f"{min(ev.get('index', 0) + 7, ev.get('total', 0))} sur "
+                                                    f"{ev.get('total', 0)}") if ev.get("step") == "speak" else None,
+                       log, sections=narr)
+    dur = video.duration(audio)
+    log(f"Voix off du film #{post['id']} : {dur:.0f} s en {time.time() - t0:.0f} s")
+    timing = {"sections": narr, "starts": starts, "titles": [], "broll": [], "film": True}
+    post = db.q1("SELECT * FROM posts WHERE id=?", (post["id"],))
+    db.update_post(post["id"], audio=rel(audio), status="animation en file",
+                   chapters=json.dumps(timing, ensure_ascii=False),
+                   description=compose_description(post, timing, dur, fmt))
+    add("video_anim", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 1, params=params)
+
+
+def _shot_prompt(film, sh, vy):
+    looks = {c["name"]: c.get("look", "") for c in film.get("characters") or []}
+    extra = [f"{n}: {looks[n]}" for n in (sh.get("characters") or []) if looks.get(n)]
+    return sh["image"] + (". Characters — " + "; ".join(extra) if extra else "")
+
+
+def _film_images(film, vy, inf, work, fmt, jid):
+    """Image de départ de chaque plan : l'influenceur (visage et âge gardés) avec FLUX.2 Klein,
+    les autres plans avec Z-Image. Faites une fois, gardées pour les reprises."""
+    key = "portrait_wide" if fmt == "long" else "portrait"
+    if not (inf[key] and os.path.exists(absmedia(inf[key]))):
+        do_portrait({"id": jid, "influencer_id": inf["id"], "params": {"wide": fmt == "long"}})
+        inf = db.q1("SELECT * FROM influencers WHERE id=?", (inf["id"],))
+    ref = absmedia(inf[key])
+    shots = film["shots"]
+    paths = [os.path.join(work, f"shot_{i + 1:02d}.png") for i in range(len(shots))]
+    # regroupés par modèle : un seul chargement de Klein puis de Z-Image
+    with_inf = [i for i, sh in enumerate(shots) if sh.get("influencer") and not os.path.exists(paths[i])]
+    others = [i for i, sh in enumerate(shots) if not sh.get("influencer") and not os.path.exists(paths[i])]
+    if with_inf:
+        before_comfy("klein")
+    for n, i in enumerate(with_inf, 1):
+        _check_cancel(jid)
+        v2 = {**vy, "scene": _shot_prompt(film, shots[i], vy), "costume": film.get("costume") or vy.get("costume")}
+        voyage.make_scene(ref, paths[i], v2, lambda m, n=n: set_progress(jid, f"Images des plans avec "
+                          f"{inf['name']} {n}/{len(with_inf)} : {m}"), log, age=inf.get("age"), framing="film")
+    if others:
+        before_comfy("zimage")
+        wf0 = comfy.load_workflow(config.get("workflow_portrait"))
+        w, h = (config.get("wide_width"), config.get("wide_height")) if fmt == "long" else \
+            (config.get("portrait_width"), config.get("portrait_height"))
+        for n, i in enumerate(others, 1):
+            _check_cancel(jid)
+            set_progress(jid, f"Images des autres plans {n}/{len(others)} (Z-Image)…")
+            prompt = voyage.guard_prompt(_shot_prompt(film, shots[i], vy), vy) + \
+                ", cinematic film still, photorealistic, natural light, high detail, no text, no watermark"
+            for attempt in (1, 2, 3):
+                wf = comfy.patch(wf0, {"prompt": (faces.ONE_PERSON if attempt > 1 else "") + prompt,
+                                       "negative": "text, watermark, logo, deformed, blurry, cartoon, duplicate person, twins",
+                                       "seed": random.randint(1, 2**31 - 1), "width": w, "height": h,
+                                       "prefix": f"influencer_studio/shot_{i + 1:02d}"})
+                item = comfy.pick(comfy.run(wf, lambda m: set_progress(jid, f"Images des autres plans {n}/{len(others)} : {m}")),
+                                  comfy.IMAGE_EXT)
+                if not item:
+                    raise RuntimeError(f"Z-Image n'a pas produit l'image du plan {i + 1}.")
+                comfy.download(item, paths[i])
+                why = faces.duplicate(paths[i])
+                if not why or attempt == 3:
+                    break
+                log(f"Plan {i + 1} : {why} → nouvelle image (essai {attempt + 1}/3).")
+    return paths
+
+
+def _film_clips(film, paths, durs, inf, work, fmt, jid, post):
+    """Anime chaque plan : LTX (image + silence → mouvement, sans parole) si installé, sinon lent mouvement de
+    caméra sur l'image. Un plan plus long que la limite LTX est prolongé en aller-retour."""
+    use_ltx = config.get("base_engine") != "photo" and ltx_ready()
+    tw, th = (int(x) for x in config.get("talk_long_size" if fmt == "long" else "talk_short_size").lower().split("x"))
+    cap = float(config.get("talk_max_seconds"))
+    fps = config.get("talk_fps")
+    wf0, clips, fixes = (comfy.load_workflow(config.get("workflow_talk")) if use_ltx else None), [], 0
+    t_all = time.time()
+    for i, (img, d) in enumerate(zip(paths, durs)):
+        _check_cancel(jid)
+        out = os.path.join(work, f"plan_{i + 1:02d}.mp4")
+        if os.path.exists(out) and os.path.getsize(out) > 10000:
+            clips.append(out)
+            continue
+        label = f"Plan {i + 1}/{len(paths)}"
+        if not use_ltx:
+            video.still_clip(img, d, out, fmt, i)
+            clips.append(out)
+            continue
+        secs = min(d, cap)
+        sh = film["shots"][i]
+        prompt = (f"Cinematic shot. {sh.get('motion', '')}. Nobody speaks, mouths closed, natural movements, "
+                  f"realistic period scene")
+        if sh.get("influencer"):
+            prompt = with_age(prompt, inf)
+        set_progress(jid, f"Animation {label} (LTX)…")
+        try:
+            before_comfy("ltx")
+            sil = video.silence(secs, os.path.join(work, f"silence_{i + 1:02d}.wav"))
+            wf = comfy.patch(wf0, {"image": comfy.upload(img), "audio": comfy.upload(sil), "prompt": prompt,
+                                   "width": tw, "height": th, "seed": random.randint(1, 2**31 - 1), "fps": fps,
+                                   "frames": comfy.frames_for(secs, fps, config.get("talk_frame_rule")),
+                                   "seconds": comfy.seconds_for(secs),
+                                   "prefix": f"influencer_studio/post_{post['id']:04d}_plan{i + 1:02d}"})
+            wd = gpu.Watchdog(f"{tw}x{th}", secs, comfy.LOG_PATH,
+                              lambda m: set_progress(jid, f"Animation {label} : {m}")) if config.get("watch_enabled") else None
+            ts = time.time()
+            item = comfy.pick(comfy.run(wf, lambda m: set_progress(jid, f"Animation {label} : {m}"), watchdog=wd),
+                              comfy.VIDEO_EXT)
+            if not item:
+                raise RuntimeError("aucune vidéo produite")
+            raw = comfy.download(item, os.path.join(work, f"plan_{i + 1:02d}_ltx" + os.path.splitext(item["filename"])[1]))
+            gpu.record(f"{tw}x{th}", secs, time.time() - ts)
+            if d > secs + 0.3:          # plan plus long que la limite LTX : aller-retour pour couvrir la phrase
+                video.loop_cut(video.pingpong(raw, os.path.join(work, f"plan_{i + 1:02d}_pp.mp4")), 0, d, out)
+            else:
+                shutil.copyfile(raw, out)
+            log(f"Film #{post['id']} : {label} ({secs:.0f} s) animé en {time.time() - ts:.0f} s")
+        except (InterruptedError, comfy.Unavailable):
+            raise
+        except Exception as e:
+            fixes += 1                   # la vidéo va au bout : ce plan garde un mouvement de caméra sur l'image
+            video.still_clip(img, d, out, fmt, i)
+            log(f"Film #{post['id']} : {label} non animé par LTX ({str(e)[:160]}) → mouvement de caméra sur l'image.")
+            comfy.free_memory()
+        clips.append(out)
+    log(f"Film #{post['id']} : {len(paths)} plans en {time.time() - t_all:.0f} s"
+        + ("" if use_ltx else " (sans LTX : mouvements de caméra)") + (f", {fixes} sans LTX" if fixes else ""))
+    return clips
+
+
+def _anim_film(job, post, inf, work, fmt, timing):
+    jid = job["id"]
+    with open(os.path.join(work, "film.json"), "r", encoding="utf-8") as f:
+        film = json.load(f)
+    vy = post.get("voyage") if isinstance(post.get("voyage"), dict) else {}
+    db.update_post(post["id"], status="animation")
+    audio = absmedia(post["audio"])
+    total = video.duration(audio)
+    starts = list(timing.get("starts") or [0.0])
+    n = len(film["shots"])
+    starts = (starts + [total] * n)[:n]
+    durs = [max(0.8, (starts[i + 1] if i + 1 < n else total) - starts[i]) for i in range(n)]
+    paths = _film_images(film, vy, inf, work, fmt, jid)
+    clips = _film_clips(film, paths, durs, inf, work, fmt, jid, post)
+    _finish(post, inf, work, fmt, timing, clips, durs, "prête", jid)
 
 
 def _scene_count(fmt, params):
@@ -612,7 +818,22 @@ def _broll_images(plan, work, fmt, jid):
                 f"l'influenceur qui parle. Fin du journal ComfyUI :\n{comfy._tail(comfy.LOG_PATH, 6)}")
             break
         if item:
-            comfy.download(item, os.path.join(work, f"broll_{i:02d}.png"))
+            dest = os.path.join(work, f"broll_{i:02d}.png")
+            comfy.download(item, dest)
+            why = faces.duplicate(dest)
+            if why:                   # un seul nouvel essai : les illustrations ne doivent pas ralentir la vidéo
+                log(f"Illustration {n}/{len(todo)} : {why} → nouvelle image.")
+                wf2 = comfy.patch(wf0, {"prompt": faces.ONE_PERSON + it["prompt"] + ", photorealistic editorial photo, "
+                                                  "cinematic natural light, high detail, no text, no watermark, no logo",
+                                        "negative": "text, watermark, logo, deformed, blurry, cartoon, duplicate person, twins",
+                                        "seed": random.randint(1, 2**31 - 1), "width": w, "height": h,
+                                        "prefix": f"influencer_studio/broll_{n:02d}"})
+                try:
+                    item2 = comfy.pick(comfy.run(wf2, lambda m: None, watchdog=watch), comfy.IMAGE_EXT)
+                    if item2:
+                        comfy.download(item2, dest)
+                except comfy.Saturated:
+                    pass
             log(f"Illustration {n}/{len(todo)} en {time.time() - t0:.0f} s")
         else:
             plan[i]["kind"] = "face"
@@ -779,6 +1000,12 @@ def _finish(post, inf, work, fmt, timing, clips, durations, status, jid):
 
 def do_video_anim(job):
     """Étape 2 de la vidéo : animation labiale (ComfyUI) + montage."""
+    _p = db.q1("SELECT * FROM posts WHERE id=?", (job["post_id"],))
+    _t = _p.get("chapters") if _p and isinstance(_p.get("chapters"), dict) else {}
+    if _t.get("film"):
+        _i = db.q1("SELECT * FROM influencers WHERE id=?", (_p["influencer_id"],))
+        return _anim_film(job, _p, _i, os.path.join(config.influencer_dir(_i["id"]), f"post_{_p['id']:04d}"),
+                          _p.get("format") or "short", _t)
     post = db.q1("SELECT * FROM posts WHERE id=?", (job["post_id"],))
     inf = db.q1("SELECT * FROM influencers WHERE id=?", (post["influencer_id"],))
     params = job["params"] or {}

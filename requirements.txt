@@ -1,3 +1,5 @@
 flask>=3.0
 requests>=2.31
 playwright>=1.45
+opencv-python-headless>=4.9
+numpy
