@@ -529,10 +529,23 @@ def _shot_chars(film, sh):
     return [f"{n} ({looks.get(n, '')})" for n in (sh.get("characters") or [])]
 
 
-def _shot_prompt(film, sh, vy):
+def _staging(film, sh, inf_name=""):
+    """Nombre exact de personnes visibles et place de chacune : la première défense contre les doublons."""
+    if sh.get("people"):
+        return sh["people"]
+    names = ([inf_name] if sh.get("influencer") and inf_name else []) + list(sh.get("characters") or [])
+    if not names:
+        return ""                 # figurants éventuels décrits dans l'image : ne pas contredire la description
+    return (f"exactly {len(names)} {'person' if len(names) == 1 else 'people'} in the frame: "
+            f"{', '.join(names)}, each appearing only once")
+
+
+def _shot_prompt(film, sh, vy, inf_name=""):
     looks = {c["name"]: c.get("look", "") for c in film.get("characters") or []}
-    extra = [f"{n}: {looks[n]}" for n in (sh.get("characters") or []) if looks.get(n)]
-    return sh["image"] + (". Characters — " + "; ".join(extra) if extra else "")
+    extra = [f"what {n} looks like: {looks[n]}" for n in (sh.get("characters") or []) if looks.get(n)]
+    st = _staging(film, sh, inf_name)
+    return (((st + ". ") if st else "") + sh["image"] + (". " + "; ".join(extra) if extra else "")
+            + ". Each person appears only once in the image")
 
 
 def _film_images(film, vy, inf, work, fmt, jid):
@@ -552,7 +565,7 @@ def _film_images(film, vy, inf, work, fmt, jid):
         before_comfy("klein")
     for n, i in enumerate(with_inf, 1):
         _check_cancel(jid)
-        v2 = {**vy, "scene": _shot_prompt(film, shots[i], vy), "costume": film.get("costume") or vy.get("costume")}
+        v2 = {**vy, "scene": _shot_prompt(film, shots[i], vy, inf["name"]), "costume": film.get("costume") or vy.get("costume")}
         chars = _shot_chars(film, shots[i])
         voyage.make_scene(ref, paths[i], v2, lambda m, n=n: set_progress(jid, f"Images des plans avec "
                           f"{inf['name']} {n}/{len(with_inf)} : {m}"), log, age=inf.get("age"), framing="film",
@@ -566,7 +579,7 @@ def _film_images(film, vy, inf, work, fmt, jid):
         for n, i in enumerate(others, 1):
             _check_cancel(jid)
             set_progress(jid, f"Images des autres plans {n}/{len(others)} (Z-Image)…")
-            prompt = voyage.guard_prompt(_shot_prompt(film, shots[i], vy), vy) + \
+            prompt = voyage.guard_prompt(_shot_prompt(film, shots[i], vy, inf["name"]), vy) + \
                 ", cinematic film still, photorealistic, natural light, high detail, no text, no watermark"
             for attempt in (1, 2, 3):
                 wf = comfy.patch(wf0, {"prompt": (faces.ONE_PERSON if attempt > 1 else "") + prompt,

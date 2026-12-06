@@ -183,6 +183,7 @@ def edit_prompt(v, age=None, framing="selfie"):
                 f"them, no wrinkles, no grey hair. " if age else "Keep the person's exact age, do not age them. ")
     if framing == "film":
         return (f"Keep this exact same person: identical face, facial features, skin tone and hairstyle. {keep_age}"
+                f"This person appears only ONCE in the new image (no duplicate, no twin, no reflection). "
                 f"Place them in this film scene: {v['scene']}. They wear {v['costume']}. Natural pose and action "
                 f"as described, not posing for the camera, face clearly recognizable. Cinematic film still, ultra "
                 f"realistic, historically accurate architecture, clothing and details, natural period light, "

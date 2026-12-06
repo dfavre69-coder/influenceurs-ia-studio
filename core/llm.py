@@ -318,6 +318,8 @@ Le film raconte une vraie petite histoire : arrivée, découverte de lieux réel
 (personnages de l'époque, fictifs ou historiques attestés à cette date), un moment fort, départ. Varie les plans :
 plans larges de lieux, plans moyens de {inf['name']} en action, gros plans d'objets ou de gestes, personnages.
 {inf['name']} apparaît dans environ la moitié des plans ; il/elle ne parle jamais face caméra (voix off seulement).
+Une même personne n'apparaît JAMAIS deux fois dans une image (ni double, ni reflet) : pour chaque plan, indique dans
+« people » le nombre exact de personnes visibles et la place de chacune.
 
 EXIGENCE ABSOLUE : zéro anachronisme. Tout (bâtiments et leur état à cette date, véhicules, éclairage, objets,
 outils, nourriture, vêtements, matériaux, animaux, enseignes) doit exister à {v['place']} en {v['era']}.
@@ -330,7 +332,8 @@ Réponds UNIQUEMENT en JSON :
   "shots": [{{"narration": "voix off en français pendant ce plan",
              "influencer": true,
              "characters": ["noms des autres personnages visibles"],
-             "image": "image de départ du plan EN ANGLAIS : cadrage, lieu exact, lumière, ce qu'on voit, 30 à 60 mots",
+             "people": "EN ANGLAIS, nombre EXACT de personnes visibles et place de chacune, ex. « exactly one person in the frame: {inf['name']}, standing on the right; the left side shows the open doorway » ou « exactly two people in the frame: {inf['name']} on the left, the baker on the right » ou « no people in the frame »",
+             "image": "image de départ du plan EN ANGLAIS : cadrage, lieu exact, lumière, ce qu'on voit, 30 à 60 mots ; chaque personnage n'y est nommé qu'une fois",
              "motion": "mouvement EN ANGLAIS pendant le plan : geste des personnages et mouvement de caméra, 10 à 25 mots"}}]}}"""
     data = _ask(prompt)
     shots = [x for x in (data.get("shots") or []) if isinstance(x, dict) and x.get("narration") and x.get("image")]
