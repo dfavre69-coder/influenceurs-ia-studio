@@ -3,7 +3,7 @@
 - télécharge les modèles Z-Image Turbo dans ComfyUI si besoin.
 Aucune question n'est posée : tout reste modifiable ensuite dans Réglages.
 """
-import glob
+import glob  # noqa: F401
 import os
 import subprocess
 import sys
@@ -16,19 +16,8 @@ DRIVES = [d + ":\\" for d in "CDEFG" if os.path.exists(d + ":\\")] if os.name ==
 
 
 def find_tts_python():
-    cur = config.get("tts_python")
-    if cur and os.path.exists(cur):
-        return cur
-    pats = []
-    for d in DRIVES:
-        pats += [os.path.join(d, "ai", "qwen3-tts", "*env*", "Scripts", "python.exe"),
-                 os.path.join(d, "ai", "*", "qwen_env", "Scripts", "python.exe"),
-                 os.path.join(d, "*", "qwen_env", "Scripts", "python.exe")]
-    for p in pats:
-        hits = glob.glob(p)
-        if hits:
-            return hits[0]
-    return ""
+    from core import qwen_setup
+    return qwen_setup.find(print) or ""
 
 
 def is_comfy(d):
@@ -63,14 +52,11 @@ def main():
     if comfy:
         upd["comfy_dir"] = comfy
     config.update(upd)
-    print("  Qwen3-TTS :", tts or "NON TROUVÉ (à indiquer dans Réglages)")
+    print("  Qwen3-TTS :", tts or "non trouvé : l'appli l'installera toute seule au premier lancement (~15 min)")
     print("  ComfyUI   :", comfy or "NON TROUVÉ (à indiquer dans Réglages)")
     if comfy and "--no-models" not in sys.argv:
         print("  Vérification des modèles Z-Image Turbo…")
         subprocess.call([sys.executable, os.path.join(ROOT, "tools", "telecharger_modeles.py"), comfy])
-    if tts:
-        r = subprocess.run([tts, "-c", "import qwen_tts, soundfile; print('ok')"], capture_output=True, text=True)
-        print("  Paquet qwen-tts :", "OK" if "ok" in r.stdout else "absent de cet environnement !")
 
 
 if __name__ == "__main__":

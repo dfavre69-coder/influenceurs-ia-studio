@@ -19,12 +19,10 @@ _lock = threading.RLock()   # réentrant : _ensure appelle kill_leftover
 _tail = []
 
 
-def _python():
-    p = config.get("tts_python")
-    if not p or not os.path.exists(p):
-        raise RuntimeError("Python de Qwen3-TTS introuvable (" + str(p) + "). Indique le python.exe de "
-                           "ton environnement qwen_env dans Réglages.")
-    return p
+def _python(log=lambda m: None):
+    """python.exe de Qwen3-TTS : celui des Réglages, sinon retrouvé ou installé automatiquement."""
+    from . import qwen_setup
+    return qwen_setup.ensure(log)
 
 
 def _kill_pid(pid):
@@ -76,13 +74,14 @@ def _ensure(log):
     global _proc
     if is_loaded():
         return _proc
+    py = _python(log)            # d'abord : pendant une installation, inutile de libérer la carte
     kill_leftover(log)
     from . import lipsync                 # une seule IA à la fois sur la carte graphique
     lipsync.kill(log)
     comfy.release_for_tts(log)   # ComfyUI garde ~24 Go en RAM : on les rend avant de charger Qwen3-TTS
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    _proc = subprocess.Popen([_python(), "-u", WORKER, "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    _proc = subprocess.Popen([py, "-u", WORKER, "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env,
                              creationflags=flags, bufsize=1)
     with open(PID_FILE, "w") as f:

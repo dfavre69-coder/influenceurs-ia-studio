@@ -41,7 +41,7 @@ async function refreshStatus() {
     if (s.with_portrait < s.influencers || s.with_voice < s.influencers) {
       const tot = s.influencers * 2, done = s.with_portrait + s.with_voice;
       ban.innerHTML = `<b>Préparation des influenceurs</b> — portraits ${s.with_portrait}/${s.influencers} · voix ${s.with_voice}/${s.influencers}
-        ${!s.comfy ? " · <span class='ko'>ComfyUI hors ligne</span>" : ""}${!s.tts ? " · <span class='ko'>Qwen3-TTS non configuré</span>" : ""}
+        ${!s.comfy ? " · <span class='ko'>ComfyUI hors ligne</span>" : ""}${!s.tts ? (s.tts_setup ? ` · <span class='ko'>Qwen3-TTS : ${esc(s.tts_setup)}</span>` : " · <span class='ko'>Qwen3-TTS : recherche ou installation automatique…</span>") : ""}
         <div class="bar"><i style="width:${Math.round(done * 100 / tot)}%"></i></div>`;
       ban.classList.remove("hidden");
     } else ban.classList.add("hidden");

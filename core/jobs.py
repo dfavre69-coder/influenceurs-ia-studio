@@ -15,8 +15,7 @@ _comfy_wait_until = 0.0
 _job_wait = {}          # id de tâche -> heure avant laquelle on ne la reprend pas
 
 
-class Wait(Exception):
-    """La tâche attend une ressource (ex. modèles en téléchargement) : elle reste en file."""
+from .qwen_setup import Pending as Wait   # la tâche attend une ressource : elle reste en file
 _cancel = set()
 LOG = []
 

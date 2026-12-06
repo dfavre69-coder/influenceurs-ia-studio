@@ -9,12 +9,12 @@ import webbrowser
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
-from core import comfy, config, db, hardware, jobs, labial, lipsync, llm, sage, seed, voyage
+from core import comfy, config, db, hardware, jobs, labial, lipsync, llm, qwen_setup, sage, seed, voyage
 
 ROOT = config.ROOT
 WEB = os.path.join(ROOT, "web")
 app = Flask(__name__, static_folder=None)
-VERSION = "2.3.2"
+VERSION = "2.4.0"
 
 
 def media_url(rel):
@@ -60,6 +60,8 @@ def status():
         "claude": llm.claude_available(),
         "tts_loaded": __import__("core.tts", fromlist=["tts"]).is_loaded(),
         "tts": bool(tp and os.path.exists(tp)),
+        "tts_setup": qwen_setup.STATE["step"] if qwen_setup.STATE["running"] else
+                     ("Erreur : " + qwen_setup.STATE["error"][-200:] if qwen_setup.STATE["error"] else ""),
         "workflow_portrait": comfy.describe(config.get("workflow_portrait")),
         "workflow_talk": comfy.describe(config.get("workflow_talk")),
         "influencers": db.count_influencers(),
@@ -548,6 +550,9 @@ def main():
     config.load()
     db.init()
     hardware.auto_apply(jobs.log)       # première fois ou nouvelle machine : réglages adaptés à la carte
+    tp = config.get("tts_python")
+    if not (tp and os.path.exists(tp)):
+        qwen_setup.startup(jobs.log)    # retrouve qwen_env ailleurs sur la machine, sinon l'installe
     if jobs.first_run():
         print("→ 60 influenceurs créés. Voix et portraits en cours de génération en arrière-plan.")
     jobs.start()

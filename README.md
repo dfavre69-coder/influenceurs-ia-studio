@@ -31,7 +31,7 @@ Toutes les tâches GPU passent dans **une seule file d'attente**, organisée pou
 - Windows 10/11, GPU NVIDIA de 10 Go de VRAM ou plus (RTX 3080 et au-delà ; voir « Profils matériel »)
 - Python 3.10 ou plus récent
 - [ComfyUI](https://github.com/comfyanonymous/ComfyUI) (version récente)
-- Un environnement Python avec `qwen-tts` installé (par exemple `qwen_env` de [qwen-tts-studio](https://github.com/dfavre69-coder/qwen-tts-studio))
+- Qwen3-TTS : rien à faire. L'appli réutilise un `qwen_env` existant (celui de [qwen-tts-studio](https://github.com/dfavre69-coder/qwen-tts-studio), de Film Studio…) où qu'il soit sur la machine ; sinon elle installe le sien dans `data\engines\qwen_env` au premier lancement (~15 min, puis ~4 Go de modèles à la première voix)
 - [Ollama](https://ollama.com)
 - ffmpeg dans le PATH (`winget install Gyan.FFmpeg`)
 
