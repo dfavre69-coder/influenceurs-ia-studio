@@ -367,6 +367,13 @@ def do_video_voice(job):
     engine = "Claude" if llm.engine() == "claude" else "Ollama"
     scene, titles, meta, brolls = params.get("scene", ""), [], {}, []
     t0 = time.time()
+    screen = None
+    if vy and not post["script"]:
+        # Voyage : scénario visuel détaillé (plusieurs lieux de l'époque), vérifié par un « historien »,
+        # PUIS le texte parlé qui le suit scène par scène.
+        screen = _screenplay(inf, vy, _scene_count(fmt, params), jid, topic=post["topic"])
+        if screen:
+            vy = {**vy, "scenes": screen["scenes"], "costume": screen["costume"]}
     if fmt == "long":
         if post["script"]:                       # texte fourni : gardé mot pour mot, découpé en parties
             sections = llm.split_long_text(post["script"])
@@ -391,7 +398,8 @@ def do_video_voice(job):
             set_progress(jid, f"Écriture du script ({engine})…")
             meta = llm.write_script(inf, post["topic"], params.get("seconds"), params.get("extra", ""), vy)
             script, scene = meta["script"], meta.get("scene", "")
-    if meta:
+    if vy and post["script"] and not screen:      # texte fourni : le scénario suit le texte
+        screen = _screenplay(inf, vy, _scene_count(fmt, params), jid, text=script)
         log(f"Texte préparé par {llm.LAST_ENGINE['name']} en {time.time() - t0:.0f} s")
         db.update_post(post["id"], script=script, caption=meta.get("caption") or meta.get("description", ""),
                        hashtags=meta.get("hashtags", ""), topic=post["topic"] or meta.get("title", ""))
@@ -421,12 +429,64 @@ def do_video_voice(job):
     dur = video.duration(audio)
     log(f"Voix de la vidéo #{post['id']} : {dur:.0f} s d'audio en {time.time() - t0:.0f} s")
     timing = {"sections": sections or [script], "starts": starts, "titles": titles, "broll": brolls}
+    if screen:
+        n = len(screen["scenes"])
+        if sections and len(sections) > 1:          # vidéo longue : chaque partie va à une scène, dans l'ordre
+            first = {}
+            for i, st in enumerate(starts[:len(sections)]):
+                first.setdefault(min(n - 1, i * n // len(sections)), st)
+            sstarts = [first.get(k) for k in range(n)]
+            sstarts = [x if x is not None else dur * k / n for k, x in enumerate(sstarts)]
+        else:
+            sstarts = [round(dur * k / n, 3) for k in range(n)]
+        timing["voyage"] = {**screen, "starts": sstarts}
+        with open(os.path.join(work, "scenario.json"), "w", encoding="utf-8") as f:
+            json.dump(timing["voyage"], f, ensure_ascii=False, indent=1)
     post = db.q1("SELECT * FROM posts WHERE id=?", (post["id"],))
     db.update_post(post["id"], audio=rel(audio), status="animation en file",
                    chapters=json.dumps(timing, ensure_ascii=False),
                    description=compose_description(post, timing, dur, fmt))
     add("video_anim", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 1,
         params={**params, "scene": scene})
+
+
+def _scene_count(fmt, params):
+    if fmt == "long":
+        return max(3, min(8, round(params.get("minutes") or config.get("long_minutes")) + 1))
+    return 2 if (params.get("seconds") or config.get("script_seconds")) <= 25 else 3
+
+
+def _screenplay(inf, vy, n, jid, topic="", text=""):
+    """Scénario du voyage + relecture historique. En cas d'échec : None (un seul décor, comme avant)."""
+    try:
+        set_progress(jid, f"Scénario du voyage : {n} scènes ({'Claude' if llm.engine() == 'claude' else 'Ollama'})…")
+        sp = llm.write_voyage_screenplay(inf, vy, n, topic=topic, text=text)
+        set_progress(jid, "Vérification historique du scénario (anachronismes)…")
+        sp, fixes = llm.check_anachronisms(vy, sp)
+        log(f"Scénario du voyage : {len(sp['scenes'])} scènes"
+            + (f", {len(fixes)} anachronisme(s) corrigé(s) : " + " ; ".join(fixes[:6]) if fixes else
+               ", aucun anachronisme relevé."))
+        return sp
+    except InterruptedError:
+        raise
+    except Exception as e:
+        log(f"Scénario du voyage impossible ({str(e)[:200]}) : un seul décor.")
+        return None
+
+
+def scene_at(timing, t):
+    st = ((timing or {}).get("voyage") or {}).get("starts") or [0.0]
+    return max([k for k, x in enumerate(st) if x <= t + 1e-6] or [0])
+
+
+def scene_variant(vy, timing, k):
+    """Le voyage vu depuis la scène k : décor et action du scénario, costume commun."""
+    sp = (timing or {}).get("voyage")
+    if not sp:
+        return vy
+    sc = sp["scenes"][min(k, len(sp["scenes"]) - 1)]
+    return {**vy, "scene": f"{sc['setting'].rstrip(' .')}. The person {sc.get('action', '').rstrip(' .')}", "costume": sp.get("costume")
+            or vy.get("costume")}
 
 
 def _engine(jid=None):
@@ -465,17 +525,21 @@ def _plan(segs, fmt, timing, post, inf):
         kind = "face"
         if ratio > 0 and 0 < i < n - 1 and secs >= 2.5 and int(i * ratio) > int((i - 1) * ratio):
             kind = "broll"
-        item = {"seg": seg, "secs": round(secs, 3), "start": round(t, 3), "kind": kind}
+        item = {"seg": seg, "secs": round(secs, 3), "start": round(t, 3), "kind": kind,
+                "scene": scene_at(timing, t + secs / 2)}
         if kind == "broll":
             mid = t + secs / 2
             sec = max([k for k, st in enumerate(starts) if st <= mid] or [0])
             options = brolls[sec] if sec < len(brolls) and brolls[sec] else []
+            sp = (timing or {}).get("voyage")
+            if sp:   # voyage : les illustrations vérifiées de la scène en cours
+                options = sp["scenes"][min(item["scene"], len(sp["scenes"]) - 1)].get("broll") or options
             k = used.get(sec, 0)
             used[sec] = k + 1
             title = titles[sec] if sec < len(titles) and titles[sec] else (post.get("topic") or "")
             vy = post.get("voyage") if isinstance(post.get("voyage"), dict) else None
             item["prompt"] = options[k % len(options)] if options else (
-                f"{vy['scene']}" if vy else f"{title}, illustration of the topic for a {inf['niche']} YouTube video")
+                scene_variant(vy, timing, item["scene"])["scene"] if vy else f"{title}, illustration of the topic for a {inf['niche']} YouTube video")
             item["prompt"] = broll_prompt(item["prompt"], inf, vy)
         plan.append(item)
         t += secs
@@ -566,7 +630,14 @@ def _broll_clip(plan, i, work, fmt):
     return out
 
 
-def _base_clip(inf, fmt, portrait, jid, tw, th, store=None):
+def _scene_action(timing, k):
+    sp = (timing or {}).get("voyage") if isinstance(timing, dict) else None
+    if not sp:
+        return ""
+    return sp["scenes"][min(k, len(sp["scenes"]) - 1)].get("action", "")
+
+
+def _base_clip(inf, fmt, portrait, jid, tw, th, store=None, action=""):
     """Clip de base de l'influenceur (mode rapide) : ~10 s de mouvements naturels, bouche fermée, créé une fois
     par format avec LTX à partir du portrait, puis joué en aller-retour. LatentSync n'anime ensuite que la bouche."""
     key = "base_clip_wide" if fmt == "long" else "base_clip"
@@ -582,7 +653,7 @@ def _base_clip(inf, fmt, portrait, jid, tw, th, store=None):
         pp = _photo_base(inf, fmt, portrait, jid, tw, th, d, secs, store)
     else:
         try:
-            pp = _ltx_base(inf, fmt, portrait, jid, tw, th, d, secs, store)
+            pp = _ltx_base(inf, fmt, portrait, jid, tw, th, d, secs, store, action)
         except (InterruptedError, comfy.Unavailable):
             raise
         except Exception as e:
@@ -606,12 +677,13 @@ def _photo_base(inf, fmt, portrait, jid, tw, th, d, secs, store):
     return pp
 
 
-def _ltx_base(inf, fmt, portrait, jid, tw, th, d, secs, store):
+def _ltx_base(inf, fmt, portrait, jid, tw, th, d, secs, store, action=""):
     sil = video.silence(secs, os.path.join(d, "silence_base.wav"))
     before_comfy("ltx")
     wf0 = comfy.load_workflow(config.get("workflow_talk"))
     set_progress(jid, "Clip de base de l'influenceur (une seule fois, LTX)…")
-    wf = comfy.patch(wf0, {"image": comfy.upload(portrait), "audio": comfy.upload(sil), "prompt": with_age(config.get("base_prompt"), inf),
+    wf = comfy.patch(wf0, {"image": comfy.upload(portrait), "audio": comfy.upload(sil), "prompt": with_age(config.get("base_prompt"), inf)
+                           + (f". {action} The mouth stays closed." if action else ""),
                            "width": tw, "height": th, "seed": random.randint(1, 2**31 - 1), "fps": config.get("talk_fps"),
                            "frames": comfy.frames_for(secs, config.get("talk_fps"), config.get("talk_frame_rule")),
                            "seconds": comfy.seconds_for(secs), "prefix": f"influencer_studio/base_{inf['id']:03d}"})
@@ -639,9 +711,17 @@ def do_video_lipsync(job):
         plan = json.load(f)
     db.update_post(post["id"], status="lèvres")
     vbase = os.path.join(work, "voyage_base_boucle.mp4")
-    base = vbase if isinstance(post.get("voyage"), dict) and os.path.exists(vbase) else \
+    base0 = vbase if isinstance(post.get("voyage"), dict) and os.path.exists(vbase) else \
         absmedia(inf["base_clip_wide" if fmt == "long" else "base_clip"])
-    loop_len = video.duration(base)
+    bases = {}
+
+    def base_for(k):
+        """Clip de base de la scène k (voyage en plusieurs lieux), sinon le clip habituel."""
+        p = os.path.join(work, f"voyage_base_{k + 1}_boucle.mp4")
+        p = p if os.path.exists(p) else base0
+        if p not in bases:
+            bases[p] = video.duration(p)
+        return p, bases[p]
     faces = [i for i, it in enumerate(plan) if it["kind"] == "face"]
     fixes = []
     t0 = time.time()
@@ -655,6 +735,7 @@ def do_video_lipsync(job):
         if not (os.path.exists(out) and os.path.getsize(out) > 10000):
             k = faces.index(i) + 1
             set_progress(jid, f"Synchronisation des lèvres {k}/{len(faces)} (LatentSync)…")
+            base, loop_len = base_for(it.get("scene", 0))
             drive = video.loop_cut(base, it["start"] % loop_len, it["secs"] + 0.2,
                                    os.path.join(work, f"drive_{i + 1:02d}.mp4"))
             ts = time.time()
@@ -719,12 +800,19 @@ def do_video_anim(job):
     portrait = absmedia(inf[key])
     tw, th = (int(x) for x in config.get("talk_long_size" if fmt == "long" else "talk_short_size").lower().split("x"))
     vy = post.get("voyage") if isinstance(post.get("voyage"), dict) else None
-    if vy:   # voyage dans le temps : l'influenceur (même visage) en costume, dans le décor de l'époque
+    scenes = []          # voyage : une image (l'influenceur dans le décor) par scène du scénario
+    if vy:
         os.makedirs(work, exist_ok=True)
-        if not os.path.exists(os.path.join(work, "voyage_scene.png")):
-            before_comfy("klein")          # sinon rien à calculer : inutile de décharger / recharger LTX
-        portrait = voyage.make_scene(portrait, os.path.join(work, "voyage_scene.png"), vy,
-                                     lambda m: set_progress(jid, m), log, age=inf.get("age"))
+        sp = timing.get("voyage") if isinstance(timing, dict) else None
+        n = len(sp["scenes"]) if sp else 1
+        for k in range(n):
+            name = f"voyage_scene_{k + 1}.png" if sp else "voyage_scene.png"
+            if not os.path.exists(os.path.join(work, name)):
+                before_comfy("klein")      # sinon rien à calculer : inutile de décharger / recharger LTX
+            lbl = f"Scène {k + 1}/{n} : " if n > 1 else ""
+            scenes.append(voyage.make_scene(portrait, os.path.join(work, name), scene_variant(vy, timing, k),
+                                            lambda m, lbl=lbl: set_progress(jid, lbl + m), log, age=inf.get("age")))
+        portrait = scenes[0]
 
     clips, durs = [], []
     if mode == "talk":
@@ -735,6 +823,8 @@ def do_video_anim(job):
         seg_max = config.get("lipsync_segment_s") if engine == "rapide" else config.get("talk_max_seconds")
         if fmt == "long" and config.get("broll_ratio") > 0:
             seg_max = min(seg_max, 15)          # tranches courtes : rythme des plans d'illustration
+        if len(scenes) > 1:                     # au moins une tranche par scène
+            seg_max = min(seg_max, max(6, video.duration(audio) / len(scenes)))
         segs = video.split_audio(audio, seg_max, work)
         plan = _plan(segs, fmt, timing, post, inf)
         with open(os.path.join(work, "plan.json"), "w", encoding="utf-8") as f:
@@ -748,6 +838,7 @@ def do_video_anim(job):
         # Reprise : les segments déjà animés pour la même voix et le même format sont réutilisés.
         manifest_path = os.path.join(work, "segments.json")
         manifest = {"audio_mtime": os.path.getmtime(audio), "size": f"{tw}x{th}", "portrait": inf[key],
+                    "scenes": len(scenes),
                     "segments": [round(x[1], 2) for x in segs], "engine": engine,
                     "kinds": [it["kind"] for it in plan]}
         try:
@@ -763,20 +854,32 @@ def do_video_anim(job):
                 json.dump(manifest, f)
         plan = _broll_images(plan, work, fmt, jid)
         if engine == "rapide":
-            _base_clip(inf, fmt, portrait, jid, tw, th,
-                       store=os.path.join(work, "voyage_base_boucle.mp4") if vy else None)
+            if len(scenes) > 1:
+                for k, img in enumerate(scenes):
+                    if not os.path.exists(os.path.join(work, f"voyage_base_{k + 1}_boucle.mp4")):
+                        _base_clip(inf, fmt, img, jid, tw, th, store=os.path.join(work, f"voyage_base_{k + 1}_boucle.mp4"),
+                                   action=_scene_action(timing, k))
+            else:
+                _base_clip(inf, fmt, portrait, jid, tw, th,
+                           store=os.path.join(work, "voyage_base_boucle.mp4") if vy else None)
             db.update_post(post["id"], status="lèvres en file")
             add("video_lipsync", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 2, params=params)
             return
-        state = {"img": None, "fixes": []}
+        state = {"img": None, "fixes": [], "scene": 0, "imgs": {}}
         size_key = f"{tw}x{th}"
 
         def render_once(seg, secs, label, tag, scale):
             if state["img"] is None:
                 before_comfy("ltx")                  # redémarre ComfyUI s'il s'est arrêté
-                state["img"] = comfy.upload(portrait)
+                state["img"] = True
+                state["imgs"] = {}
+            k = state["scene"] if scenes else 0
+            if k not in state["imgs"]:
+                state["imgs"][k] = comfy.upload(scenes[k] if scenes else portrait)
+            act = _scene_action(timing, k)
             w2, h2 = (tw, th) if scale == 1 else (int(tw * scale) // 32 * 32, int(th * scale) // 32 * 32)
-            wf = comfy.patch(wf0, {"image": state["img"], "audio": comfy.upload(seg), "prompt": prompt,
+            wf = comfy.patch(wf0, {"image": state["imgs"][k], "audio": comfy.upload(seg),
+                                   "prompt": prompt + (". While talking, " + act if act else ""),
                                    "width": w2, "height": h2, "seed": random.randint(1, 2**31 - 1), "fps": fps,
                                    "frames": comfy.frames_for(secs, fps, config.get("talk_frame_rule")),
                                    "seconds": comfy.seconds_for(secs),
@@ -845,7 +948,8 @@ def do_video_anim(job):
                         # Plutôt que d'abandonner toute la vidéo : cette tranche devient un plan fixe animé
                         # (lent zoom sur l'influenceur), la voix continue. La vidéo va au bout.
                         out = os.path.join(work, f"clip_{tag}.mp4")
-                        video.still_clip(portrait, secs, out, fmt, variant=len(state["fixes"]))
+                        video.still_clip(scenes[state["scene"]] if scenes else portrait, secs, out, fmt,
+                                         variant=len(state["fixes"]))
                         state["fixes"].append(label)
                         log(f"→ {label} : mémoire insuffisante malgré tout, remplacé par un plan fixe animé "
                             f"(sans mouvement des lèvres) pour que la vidéo aille au bout.")
@@ -867,6 +971,7 @@ def do_video_anim(job):
         for i, (seg, secs) in enumerate(segs, 1):
             _check_cancel(jid)
             tag = f"{i:02d}"
+            state["scene"] = min(plan[i - 1].get("scene", 0), max(0, len(scenes) - 1))
             if plan[i - 1]["kind"] == "broll":
                 clips.append(_broll_clip(plan, i - 1, work, fmt))
                 durs.append(secs)

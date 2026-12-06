@@ -130,6 +130,16 @@ def uses_gpu():
     return engine() == "ollama"
 
 
+def _scenes_context(v):
+    sc = v.get("scenes") or []
+    if not sc:
+        return ""
+    lines = "\n".join(f"  Scène {i}. {x.get('title', '')} — {x.get('resume_fr') or x.get('setting', '')}"
+                      for i, x in enumerate(sc, 1))
+    return (f"Le personnage se déplace pendant la vidéo et traverse ces scènes, DANS CET ORDRE ; le texte parlé "
+            f"décrit ce qu'il voit et fait dans chacune (pour une vidéo longue : une partie par scène) :\n{lines}\n")
+
+
 def voyage_context(v):
     """Consignes du « voyage dans le temps » ajoutées aux prompts d'écriture."""
     if not v:
@@ -141,6 +151,7 @@ métiers, prix, habitudes), s'étonne, compare avec aujourd'hui avec humour, et 
 Exactitude historique OBLIGATOIRE : uniquement des faits établis et vérifiables, aucun anachronisme (pas d'objet,
 de mot ou d'événement qui n'existe pas encore à cette date) ; en cas de doute sur un détail, ne pas l'inventer.
 Les sujets graves de l'époque sont évoqués avec respect, sans les tourner en dérision.
+{_scenes_context(v)}
 Les descriptions d'images demandées (scene, broll) doivent montrer {v['place']} en {v['era']} de façon fidèle :
 architecture, vêtements et objets d'époque, sans rien de moderne. Chaque description commence par le lieu et
 l'année, et nomme les moyens de transport et objets de l'époque (ex. avant 1886 : calèches, jamais de voiture ;
@@ -181,6 +192,71 @@ Réponds UNIQUEMENT en JSON :
         tags.append("#IA")
     data["hashtags"] = " ".join(t if t.startswith("#") else "#" + t for t in tags)
     return data
+
+
+# ---------------------------------------------------------------- voyages : scénario + vérification historique
+SCENE_KEYS = ("title", "resume_fr", "setting", "action", "broll")
+
+
+def write_voyage_screenplay(inf, v, n_scenes, topic="", text=""):
+    """Scénario visuel détaillé : l'influenceur traverse plusieurs lieux de l'époque. Chaque scène décrit le
+    décor (EN ANGLAIS, pour les modèles d'image), ce que fait l'influenceur, et des plans d'illustration."""
+    who = "une jeune femme" if inf.get("gender") == "F" else "un jeune homme"
+    base = (f"Texte parlé déjà écrit (le scénario doit le suivre dans l'ordre) :\n{text[:6000]}" if text
+            else f"Sujet : {topic or 'visite guidée de ' + v['place']}")
+    prompt = f"""Tu es scénariste ET historien. Écris le scénario visuel d'une vidéo « voyage dans le temps » :
+{inf['name']} ({who} de {inf.get('age')} ans, influenceur virtuel) s'est téléporté(e) à {v['place']}, en {v['era']},
+et se filme en selfie (smartphone tenu à bout de bras, visage bien visible et éclairé, face caméra) en se
+déplaçant de lieu en lieu.
+{base}
+
+Écris exactement {n_scenes} scènes successives, dans des lieux différents et réels de {v['place']} à cette date
+(rues, marché, monument, atelier, port, intérieur…), qui racontent une petite progression (arrivée, découverte,
+rencontre, moment fort, départ).
+
+EXIGENCE ABSOLUE : zéro anachronisme. Tout ce qui est décrit (bâtiments et leur état à cette date précise,
+véhicules, éclairage, objets, outils, nourriture, vêtements, matériaux, animaux, enseignes) doit exister à
+{v['place']} en {v['era']}. N'invente rien d'incertain : en cas de doute, ne le mentionne pas. Pas de voiture
+avant leur apparition, pas d'électricité avant son arrivée, pas de plastique, pas de lunettes de soleil modernes,
+pas de bâtiment pas encore construit (ou déjà détruit).
+L'influenceur porte pendant tout le voyage : {v.get('costume') or 'une tenue de l’époque'}.
+
+Réponds UNIQUEMENT en JSON :
+{{"costume": "tenue de l'influenceur EN ANGLAIS, précise et d'époque",
+  "scenes": [{{"title": "titre court en français",
+              "resume_fr": "une phrase en français : où il est et ce qu'il voit",
+              "setting": "décor EN ANGLAIS, très concret (lieu exact, moment de la journée, lumière, gens et objets d'époque visibles derrière lui), 40 à 70 mots",
+              "action": "ce que fait l'influenceur EN ANGLAIS (il marche, se retourne vers un monument, montre un étal…), toujours face caméra en selfie, 15 à 25 mots",
+              "broll": ["2 plans d'illustration EN ANGLAIS de cette scène, sans l'influenceur, personnes seulement au loin ou de dos"]}}]}}"""
+    data = _ask(prompt)
+    scenes = [x for x in (data.get("scenes") or []) if isinstance(x, dict) and x.get("setting")]
+    if not scenes:
+        raise RuntimeError("Le scénario du voyage n'a pas pu être écrit.")
+    return {"costume": data.get("costume") or v.get("costume"), "scenes": scenes[:n_scenes]}
+
+
+def check_anachronisms(v, screenplay):
+    """Seconde lecture par un « historien » : corrige tout anachronisme dans les descriptions d'images."""
+    prompt = f"""Tu es historien, spécialiste de {v['place']} en {v['era']}. Voici le scénario visuel d'une vidéo
+qui se déroule à cette date précise. Relis CHAQUE description (costume, setting, action, broll) et corrige tout ce
+qui n'existait pas encore ou plus à cette date et à cet endroit : véhicules, éclairage, objets, matériaux,
+vêtements, aliments, bâtiments (pas encore construits, déjà détruits, ou dans un autre état), métiers, enseignes,
+animaux. Remplace chaque élément douteux par un élément attesté de l'époque. Garde la même structure, le même
+nombre de scènes, l'anglais pour les descriptions d'images.
+
+Scénario :
+{json.dumps(screenplay, ensure_ascii=False)}
+
+Réponds UNIQUEMENT en JSON : {{"costume": "...", "scenes": [...même format...],
+  "corrections": ["chaque correction faite, en français, très court"]}}"""
+    data = _ask(prompt)
+    scenes = [x for x in (data.get("scenes") or []) if isinstance(x, dict) and x.get("setting")]
+    if len(scenes) != len(screenplay["scenes"]):
+        return screenplay, []
+    fixed = {"costume": data.get("costume") or screenplay["costume"],
+             "scenes": [{k: (new.get(k) or old.get(k)) for k in SCENE_KEYS} for old, new in
+                        zip(screenplay["scenes"], scenes)]}
+    return fixed, [str(c) for c in (data.get("corrections") or [])][:20]
 
 
 def suggest_topics(inf, n=5):
