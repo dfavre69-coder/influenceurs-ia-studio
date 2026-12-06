@@ -16,6 +16,7 @@ MODELS = {
 HOSTS = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/",
          "https://github.com/opencv/opencv_zoo/raw/main/")
 SAME = 0.42           # similarité cosinus SFace au-delà de laquelle deux visages sont la même personne (seuil officiel 0,363)
+DOUBT = 0.22         # visages un peu semblables : Claude regarde l'image
 MIN_FACE = 0.045      # visages plus petits que 4,5 % de la hauteur ignorés (foules lointaines)
 _lock = threading.Lock()
 _st = {"det": None, "rec": None, "failed": False}
@@ -105,9 +106,11 @@ def _sim(a, b):
     return float(_st["rec"].match(a, b, cv2.FaceRecognizerSF_FR_COSINE))
 
 
-def duplicate(path, reference=None):
+def duplicate(path, reference=None, expected=None, describe=""):
     """Raison en clair si un même personnage apparaît deux fois, sinon None.
-    reference : portrait de l'influenceur (on vérifie alors qu'il n'est présent qu'une fois)."""
+    reference : portrait de l'influenceur (il ne doit apparaître qu'une fois) ; expected : nombre de personnes
+    prévues. Un visage baissé ou de profil ressemble peu au même visage de face : dans ces cas douteux, Claude
+    regarde l'image (coiffure, vêtements…) et tranche."""
     try:
         fs = faces(path)
         if len(fs) < 2:
@@ -119,10 +122,17 @@ def duplicate(path, reference=None):
                 n = sum(1 for _, feat in fs if _sim(r, feat) >= SAME)
                 if n >= 2:
                     return f"l'influenceur apparaît {n} fois"
+        too_many = expected is not None and len(fs) > max(1, expected)
+        close = 0.0
         for i in range(len(fs)):
             for j in range(i + 1, len(fs)):
-                if _sim(fs[i][1], fs[j][1]) >= SAME:
+                sim = _sim(fs[i][1], fs[j][1])
+                close = max(close, sim)
+                if sim >= SAME and (expected is None or too_many):
                     return "deux visages identiques (même personnage en double)"
+        if too_many or close >= DOUBT or expected is None:
+            from . import llm
+            return llm.look_duplicate(path, describe)
     except Exception:
         return None
     return None

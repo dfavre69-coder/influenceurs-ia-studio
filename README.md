@@ -58,7 +58,7 @@ Avec 64 Go de RAM ou plus, une carte de 10 à 14 Go repasse en clip de base « a
 
 ## Contrôle des doublons
 
-Les modèles d'image dessinent parfois deux fois le même personnage. Chaque image générée (portraits, scènes de voyage, plans du film, illustrations) est vérifiée automatiquement : détection des visages (YuNet) et comparaison (SFace), modèles OpenCV d'environ 39 Mo téléchargés une fois. Si l'influenceur apparaît deux fois, ou si deux visages identiques sont détectés, l'image est refaite avec une autre graine et une consigne explicite (jusqu'à 3 essais ; 2 pour les illustrations). Les petits visages lointains (foules) ne sont pas comptés.
+Les modèles d'image dessinent parfois deux fois le même personnage. Chaque image générée (portraits, scènes de voyage, plans du film, illustrations) est vérifiée automatiquement : détection des visages (YuNet) et comparaison (SFace), modèles OpenCV d'environ 39 Mo téléchargés une fois. Si l'influenceur apparaît deux fois, ou si deux visages identiques sont détectés, l'image est refaite avec une autre graine et une consigne explicite (jusqu'à 3 essais ; 2 pour les illustrations). Les petits visages lointains (foules) ne sont pas comptés. Quand la comparaison des visages hésite (un visage baissé ou de profil ressemble peu au même visage de face), **Claude regarde l'image** — coiffure, vêtements, silhouette — et dit s'il s'agit de la même personne en double (Claude Code, outil de lecture seul ; sans Claude, ce second avis est sauté).
 
 ## Installation
 

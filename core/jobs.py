@@ -524,6 +524,11 @@ def _voice_film(job, post, inf, params, work, fmt, vy):
     add("video_anim", influencer_id=inf["id"], post_id=post["id"], priority=PRIO_VIDEO - 1, params=params)
 
 
+def _shot_chars(film, sh):
+    looks = {c["name"]: c.get("look", "") for c in film.get("characters") or []}
+    return [f"{n} ({looks.get(n, '')})" for n in (sh.get("characters") or [])]
+
+
 def _shot_prompt(film, sh, vy):
     looks = {c["name"]: c.get("look", "") for c in film.get("characters") or []}
     extra = [f"{n}: {looks[n]}" for n in (sh.get("characters") or []) if looks.get(n)]
@@ -548,8 +553,11 @@ def _film_images(film, vy, inf, work, fmt, jid):
     for n, i in enumerate(with_inf, 1):
         _check_cancel(jid)
         v2 = {**vy, "scene": _shot_prompt(film, shots[i], vy), "costume": film.get("costume") or vy.get("costume")}
+        chars = _shot_chars(film, shots[i])
         voyage.make_scene(ref, paths[i], v2, lambda m, n=n: set_progress(jid, f"Images des plans avec "
-                          f"{inf['name']} {n}/{len(with_inf)} : {m}"), log, age=inf.get("age"), framing="film")
+                          f"{inf['name']} {n}/{len(with_inf)} : {m}"), log, age=inf.get("age"), framing="film",
+                          expected=1 + len(chars),
+                          describe="; ".join([f"{inf['name']} (personnage principal, {inf.get('age')} ans)"] + chars))
     if others:
         before_comfy("zimage")
         wf0 = comfy.load_workflow(config.get("workflow_portrait"))
@@ -570,7 +578,8 @@ def _film_images(film, vy, inf, work, fmt, jid):
                 if not item:
                     raise RuntimeError(f"Z-Image n'a pas produit l'image du plan {i + 1}.")
                 comfy.download(item, paths[i])
-                why = faces.duplicate(paths[i])
+                chars = _shot_chars(film, shots[i])
+                why = faces.duplicate(paths[i], None, len(chars) or None, "; ".join(chars))
                 if not why or attempt == 3:
                     break
                 log(f"Plan {i + 1} : {why} → nouvelle image (essai {attempt + 1}/3).")

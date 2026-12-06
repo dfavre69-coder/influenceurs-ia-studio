@@ -212,7 +212,8 @@ def ensure_models(model, on_step=lambda m: None):
         labial.download(m, prog)
 
 
-def make_scene(reference, out, v, on_step=lambda m: None, log=lambda m: None, age=None, framing="selfie"):
+def make_scene(reference, out, v, on_step=lambda m: None, log=lambda m: None, age=None, framing="selfie",
+               expected=None, describe=""):
     """Image de l'influenceur dans l'époque choisie (visage conservé). Renvoie le chemin de l'image."""
     if os.path.exists(out):
         return out
@@ -232,7 +233,7 @@ def make_scene(reference, out, v, on_step=lambda m: None, log=lambda m: None, ag
         if not item:
             raise RuntimeError("FLUX.2 Klein n'a pas produit d'image.")
         comfy.download(item, out)
-        why = faces.duplicate(out, reference)
+        why = faces.duplicate(out, reference, expected, describe)
         if not why or attempt == 3:
             break
         log(f"Image « {v['label']} » : {why} → nouvelle image (essai {attempt + 1}/3).")

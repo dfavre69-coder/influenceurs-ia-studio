@@ -61,7 +61,7 @@ def engine():
     return "ollama"
 
 
-def _ask_claude(prompt):
+def _ask_claude(prompt, image=None):
     """Claude via Claude Code en mode non interactif (claude -p) : utilise l'abonnement, pas de clé API.
     Le texte passe par stdin (pas de souci de guillemets sous Windows) ; dossier de travail vide."""
     exe = claude_path()
@@ -72,6 +72,16 @@ def _ask_claude(prompt):
         args += ["--model", config.get("claude_model")]
     work = os.path.join(config.DATA, "claude_tmp")
     os.makedirs(work, exist_ok=True)
+    if image:                                # Claude regarde une image : copie réduite, outil Read seulement
+        import cv2
+        from . import faces
+        img = faces._read(image)
+        h, w = img.shape[:2]
+        k = min(1.0, 1024 / max(h, w))
+        img = cv2.resize(img, (int(w * k), int(h * k))) if k < 1 else img
+        cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tofile(os.path.join(work, "image.jpg"))
+        args += ["--allowedTools", "Read"]
+        prompt = "Ouvre le fichier image.jpg du dossier courant avec l'outil Read et regarde-le attentivement.\n\n" + prompt
     env = dict(os.environ)
     env.pop("ANTHROPIC_API_KEY", None)      # force l'abonnement, jamais une facturation API
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -123,6 +133,25 @@ def _ask(prompt):
             print("Claude Code indisponible, repli sur Ollama :", e)
     LAST_ENGINE["name"] = "Ollama"
     return _ask_ollama(prompt)
+
+
+def look_duplicate(image, expected=""):
+    """Claude regarde l'image : une même personne y figure-t-elle deux fois ? Renvoie la raison ou None.
+    Seulement avec Claude (Ollama ne voit pas les images ici) ; jamais bloquant."""
+    if not claude_available():
+        return None
+    q = ("Personnes prévues dans l'image : " + (expected or "non précisé") + "\n\n"
+         "Une même personne est-elle représentée DEUX fois (ou plus) dans l'image ? Compte comme un doublon : même "
+         "visage, même coiffure, mêmes vêtements, même vue sous un autre angle, à un autre âge ou dans une autre pose. "
+         "Ce n'est PAS un doublon : des personnes différentes, une foule lointaine, un reflet voulu par la scène.\n"
+         'Réponds UNIQUEMENT en JSON : {"double": true ou false, "raison": "explication très courte en français"}')
+    try:
+        d = _ask_claude(q, image=image)
+    except Exception:
+        return None
+    if d.get("double") is True:
+        return "même personne en double (" + str(d.get("raison") or "vu par Claude")[:120] + ")"
+    return None
 
 
 def uses_gpu():
